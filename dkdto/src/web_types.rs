@@ -251,6 +251,9 @@ pub enum EnumTagValue {
     SimpleDate(Option<String>),
     DateTime(Option<String>), // "1970-03-23T23:04:10.236Z"
     Link(Option<String>),
+    /// Set of values of a `multi` tag. `Some([])` is the empty set.
+    /// `None` only appears in a search reply, for a tag that the item does not carry.
+    Multi(Option<Vec<String>>),
 }
 
 impl EnumTagValue {
@@ -263,6 +266,7 @@ impl EnumTagValue {
             EnumTagValue::SimpleDate(v) => v.clone().unwrap_or("".to_string()).to_string(),
             EnumTagValue::DateTime(v) => v.clone().unwrap_or("".to_string()).to_string(),
             EnumTagValue::Link(v) => v.clone().unwrap_or("".to_string()).to_string(),
+            EnumTagValue::Multi(v) => v.as_ref().map(|values| values.join(", ")).unwrap_or_default(),
         }
     }
 
@@ -412,6 +416,7 @@ const TAG_TYPE_DOUBLE: &str = "decimal";
 const TAG_TYPE_DATE: &str = "date";
 const TAG_TYPE_DATETIME: &str = "datetime";
 const TAG_TYPE_LINK: &str = "link";
+const TAG_TYPE_MULTI: &str = "multi";
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum TagType {
@@ -422,6 +427,8 @@ pub enum TagType {
     Date,
     DateTime,
     Link,
+    /// Set of values taken from the vocabulary of the tag (`predef_values`)
+    Multi,
 }
 
 impl TagType {
@@ -434,6 +441,7 @@ impl TagType {
             TagType::Date => TAG_TYPE_DATE,
             TagType::DateTime => TAG_TYPE_DATETIME,
             TagType::Link => TAG_TYPE_LINK,
+            TagType::Multi => TAG_TYPE_MULTI,
         }
     }
 
@@ -446,6 +454,7 @@ impl TagType {
             TagType::Date => "value_date",
             TagType::DateTime => "value_datetime",
             TagType::Link => "value_link",
+            TagType::Multi => "value_multi",
         }
     }
 }
@@ -462,6 +471,7 @@ impl FromStr for TagType {
             TAG_TYPE_DATE => Ok(TagType::Date),
             TAG_TYPE_DATETIME => Ok(TagType::DateTime),
             TAG_TYPE_LINK => Ok(TagType::Link),
+            TAG_TYPE_MULTI => Ok(TagType::Multi),
             _ => Err(()),
         }
     }
@@ -476,9 +486,11 @@ impl fmt::Display for TagType {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct AddTagRequest {
     pub name: String,
-    pub tag_type: String, // string, bool, integer, double, date, datetime
+    pub tag_type: String, // text, bool, int, decimal, date, datetime, link, multi
 
     pub default_value: Option<String>,
+    /// Vocabulary of a `multi` tag. Must be `None` for any other type.
+    pub predef_values: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -495,8 +507,10 @@ pub struct GetTagReply {
 pub struct TagElement {
     pub tag_id: i64,
     pub name: String,
-    pub tag_type: String, // string, bool, integer, double, date, datetime
+    pub tag_type: String, // text, bool, int, decimal, date, datetime, link, multi
     pub default_value: Option<String>,
+    /// Vocabulary of a `multi` tag, `None` for any other type.
+    pub predef_values: Option<Vec<String>>,
 }
 
 // Full text
@@ -614,4 +628,32 @@ pub struct TikaMeta {
     pub language: String,
     #[serde(rename(deserialize = "Content-Type"))]
     pub content_type: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f0006_multi_tag_type_round_trip() {
+        assert_eq!(Ok(TagType::Multi), TagType::from_str("multi"));
+        assert_eq!("multi", TagType::Multi.as_str());
+        assert_eq!("value_multi", TagType::Multi.value_column_name());
+    }
+
+    /// A client that does not know the vocabulary can still create a scalar tag
+    #[test]
+    fn f0006_predef_values_is_optional_in_the_request() {
+        let json = r#"{"name":"size","tag_type":"text","default_value":null}"#;
+        let request: AddTagRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(None, request.predef_values);
+    }
+
+    #[test]
+    fn f0007_multi_value_wire_format() {
+        let value = EnumTagValue::Multi(Some(vec!["RED".to_string(), "BLUE".to_string()]));
+        assert_eq!(r#"{"Multi":["RED","BLUE"]}"#, serde_json::to_string(&value).unwrap());
+        assert_eq!("RED, BLUE", value.to_string());
+        assert!(EnumTagValue::from_string("RED", "multi").is_err());
+    }
 }

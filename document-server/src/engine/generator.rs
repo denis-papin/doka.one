@@ -1,5 +1,5 @@
 use crate::filter::filter_ast::{ComparisonOperator, FilterCondition, FilterExpressionAST, FilterValue};
-use crate::filter::to_sql_literal;
+use crate::filter::{to_sql_literal, to_sql_text_array};
 use crate::filter::type_resolver::{FilterResolutionError, collect_attribute_names, resolve_filter_value_types};
 use axum::async_trait;
 use commons_error::tr_fwd;
@@ -52,6 +52,10 @@ static LEGAL_OPERATORS_BY_TAG_TYPE: Lazy<HashMap<TagType, Vec<ComparisonOperator
             ComparisonOperator::LTE,
         ],
     );
+    map.insert(
+        TagType::Multi,
+        vec![ComparisonOperator::ANY, ComparisonOperator::ALL, ComparisonOperator::NONE, ComparisonOperator::IS],
+    );
     map
 });
 
@@ -81,6 +85,8 @@ pub(crate) struct CompiledSearchQuery {
 pub(crate) struct TagDefinition {
     pub(crate) tag_names: String,
     pub(crate) tag_type: TagType,
+    /// Vocabulary of a multi tag, `None` for the other types
+    pub(crate) predef_values: Option<Vec<String>>,
 }
 
 /// Extract all the filter conditions from the filter_expression AST
@@ -176,6 +182,8 @@ pub(crate) enum GenerationError {
     TagIncompatibleType(String),
     InvalidDateLiteral { tag: String, value: String },
     IncompatibleValueShape { tag: String, tag_type: TagType, got: &'static str },
+    WildcardNotAllowed { tag: String, value: String },
+    UnknownPredefValue { tag: String, value: String },
 }
 
 impl fmt::Display for GenerationError {
@@ -230,10 +238,44 @@ impl TagDefinitionInterface for TagDefinitionBuilder {
                 .map(|def| TagDefinition {
                     tag_names: def.name,
                     tag_type: TagType::from_str(&def.tag_type).unwrap_or(TagType::Text),
+                    predef_values: def.predef_values,
                 })
                 .collect()
         })
     }
+}
+
+/// Build the predicate of a set operator on the column `value_multi` (F0007 rules 6 and 7).
+/// A predicate is always emitted. Only the empty list `[]` is a special case, it names the empty set.
+fn build_set_filter(filter_condition: &FilterCondition) -> Result<String, GenerationError> {
+    let FilterValue::ValueSet(elements) = &filter_condition.value else {
+        return Err(GenerationError::TagIncompatibleType(format!(
+            "Tag : {}, expected a list of values, got {:?}",
+            &filter_condition.attribute, &filter_condition.value
+        )));
+    };
+
+    let all_values = to_sql_text_array(elements.iter().flat_map(|e| &e.values));
+
+    let set_filter = match (&filter_condition.operator, elements.is_empty()) {
+        (ComparisonOperator::IS, _) | (ComparisonOperator::ANY, true) => format!("tv.value_multi = {}", all_values),
+        (ComparisonOperator::ANY, false) => format!("tv.value_multi && {}", all_values),
+        (ComparisonOperator::NONE, true) => format!("tv.value_multi <> {}", all_values),
+        (ComparisonOperator::NONE, false) => format!("NOT (tv.value_multi && {})", all_values),
+        (ComparisonOperator::ALL, true) => "TRUE".to_string(),
+        (ComparisonOperator::ALL, false) => elements
+            .iter()
+            .map(|e| format!("tv.value_multi && {}", to_sql_text_array(&e.values)))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+        (operator, _) => {
+            return Err(GenerationError::TagIncompatibleType(format!(
+                "Tag : {}, Invalid operator {:?} for a multi tag",
+                &filter_condition.attribute, operator
+            )));
+        }
+    };
+    Ok(set_filter)
 }
 
 ///
@@ -246,6 +288,16 @@ fn build_tag_value_filter(filter_condition: &FilterCondition, tag_type: &TagType
         ComparisonOperator::GTE => ">=",
         ComparisonOperator::LTE => "<=",
         ComparisonOperator::LIKE => "LIKE",
+        ComparisonOperator::ANY | ComparisonOperator::ALL | ComparisonOperator::NONE | ComparisonOperator::IS => {
+            return if *tag_type == TagType::Multi {
+                build_set_filter(filter_condition)
+            } else {
+                Err(GenerationError::TagIncompatibleType(format!(
+                    "Tag : {}, Invalid operator {:?} for tag type {:?}",
+                    &filter_condition.attribute, &filter_condition.operator, tag_type
+                )))
+            };
+        }
     };
 
     let tag_value_filter = match tag_type {
@@ -300,6 +352,13 @@ fn build_tag_value_filter(filter_condition: &FilterCondition, tag_type: &TagType
         }
         TagType::Link => {
             todo!();
+        }
+        TagType::Multi => {
+            // The set operators returned above, and `verify_filter_conditions` rejects the scalar ones
+            return Err(GenerationError::TagIncompatibleType(format!(
+                "Tag : {}, Invalid operator {:?} for tag type {:?}",
+                &filter_condition.attribute, &filter_condition.operator, tag_type
+            )));
         }
     };
 
@@ -442,6 +501,8 @@ pub(crate) async fn resolve_filter<T: TagDefinitionInterface>(
         FilterResolutionError::IncompatibleValueShape { tag, tag_type, got } => {
             GenerationError::IncompatibleValueShape { tag, tag_type, got }
         }
+        FilterResolutionError::WildcardNotAllowed { tag, value } => GenerationError::WildcardNotAllowed { tag, value },
+        FilterResolutionError::UnknownPredefValue { tag, value } => GenerationError::UnknownPredefValue { tag, value },
     })?;
 
     Ok((resolved.ast, resolved.definitions))
@@ -512,6 +573,14 @@ pub(crate) async fn generate_sql_from_resolved(
     // condition need a synthetic LEFT OUTER JOIN with `AND TRUE`, so the
     // `ot_<tag>_0.value` reference in the ORDER BY clause resolves.
     for order_tag in order_tags.iter() {
+        // A set of values has no order
+        if definitions.iter().any(|def| &def.tag_names == order_tag && def.tag_type == TagType::Multi) {
+            return Err(GenerationError::TagIncompatibleType(format!(
+                "Tag : {}, a multi tag cannot be used to sort",
+                order_tag
+            )));
+        }
+
         if map_of_tags_with_occurrence.contains_key(order_tag) {
             continue;
         }
@@ -716,9 +785,9 @@ mod tests {
         ) -> anyhow::Result<Vec<TagDefinition>> {
             // Write a list of tag definitions
             let tag_definitions = vec![
-                TagDefinition { tag_names: "country".to_string(), tag_type: TagType::Text },
-                TagDefinition { tag_names: "science".to_string(), tag_type: TagType::Int },
-                TagDefinition { tag_names: "is_open".to_string(), tag_type: TagType::Bool },
+                TagDefinition { tag_names: "country".to_string(), tag_type: TagType::Text, predef_values: None },
+                TagDefinition { tag_names: "science".to_string(), tag_type: TagType::Int, predef_values: None },
+                TagDefinition { tag_names: "is_open".to_string(), tag_type: TagType::Bool, predef_values: None },
             ];
             Ok(tag_definitions)
         }
@@ -830,8 +899,8 @@ mod tests {
         ) -> anyhow::Result<Vec<TagDefinition>> {
             // Write a list of tag definitions
             let tag_definitions = vec![
-                TagDefinition { tag_names: "lastname".to_string(), tag_type: TagType::Text },
-                TagDefinition { tag_names: "postal_code".to_string(), tag_type: TagType::Int },
+                TagDefinition { tag_names: "lastname".to_string(), tag_type: TagType::Text, predef_values: None },
+                TagDefinition { tag_names: "postal_code".to_string(), tag_type: TagType::Int, predef_values: None },
             ];
             Ok(tag_definitions)
         }
@@ -927,9 +996,9 @@ mod tests {
     fn test_verify_filter_conditions() {
         // Initialize valid tag definitions
         let definitions = vec![
-            TagDefinition { tag_names: "country".to_string(), tag_type: TagType::Text },
-            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int },
-            TagDefinition { tag_names: "is_active".to_string(), tag_type: TagType::Bool },
+            TagDefinition { tag_names: "country".to_string(), tag_type: TagType::Text, predef_values: None },
+            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int, predef_values: None },
+            TagDefinition { tag_names: "is_active".to_string(), tag_type: TagType::Bool, predef_values: None },
         ];
 
         // Create valid filter conditions
@@ -1139,7 +1208,7 @@ mod tests {
     #[test]
     pub fn ut_f0005_010_verify_filter_conditions_rejects_like_on_date() {
         use crate::filter::filter_lexer::PatternPart;
-        let definitions = vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date }];
+        let definitions = vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date, predef_values: None }];
 
         let mut filter_conditions = HashMap::new();
         filter_conditions.insert(
@@ -1158,6 +1227,251 @@ mod tests {
         match verify_filter_conditions(&filter_conditions, &definitions) {
             Err(GenerationError::TagIncompatibleType(_)) => {}
             other => panic!("Expected TagIncompatibleType, got {:?}", other),
+        }
+    }
+
+    // === F0006 : a multi tag accepts no scalar filter and cannot be used to sort ===
+
+    fn color_definition() -> Vec<TagDefinition> {
+        vec![TagDefinition { tag_names: "color".to_string(), tag_type: TagType::Multi, predef_values: None }]
+    }
+
+    async fn generate_for_color(filter: &str, order_tags: &[String]) -> Result<(), GenerationError> {
+        let mut definitions = color_definition();
+        definitions.push(TagDefinition { tag_names: "country".to_string(), tag_type: TagType::Text, predef_values: None });
+        let ast = analyse_expression(filter).unwrap();
+        generate_sql_from_resolved(*ast, definitions, &[], order_tags, SearchSqlGenerationMode::Live, "123456")
+            .await
+            .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn f0006_filter_on_multi_tag_is_rejected() {
+        for filter in [r#"(color == "RED")"#, r#"(color != "RED")"#, r#"(color LIKE "R%")"#] {
+            let result = generate_for_color(filter, &[]).await;
+            assert!(matches!(result, Err(GenerationError::TagIncompatibleType(_))), "filter=[{}]", filter);
+        }
+    }
+
+    #[tokio::test]
+    async fn f0006_sort_on_multi_tag_is_rejected() {
+        let filter = r#"(country == "FR")"#;
+        assert!(generate_for_color(filter, &["country".to_string()]).await.is_ok());
+
+        let result = generate_for_color(filter, &["color".to_string()]).await;
+        assert!(matches!(result, Err(GenerationError::TagIncompatibleType(_))));
+    }
+
+    #[test]
+    fn f0006_build_tag_value_filter_multi_is_an_error() {
+        let fc = FilterCondition {
+            key: "1".to_string(),
+            attribute: "color".to_string(),
+            operator: ComparisonOperator::EQ,
+            value: FilterValue::ValueString("RED".to_string()),
+        };
+        let result = build_tag_value_filter(&fc, &TagType::Multi);
+        assert!(matches!(result, Err(GenerationError::TagIncompatibleType(_))));
+    }
+
+    // === UT-F0007 : SQL of the set operators ===
+
+    use crate::filter::filter_ast::FilterExpressionAST;
+    use crate::filter::type_resolver::resolve_filter_value_types;
+
+    fn multi_definition(name: &str, values: &[&str]) -> TagDefinition {
+        TagDefinition {
+            tag_names: name.to_string(),
+            tag_type: TagType::Multi,
+            predef_values: Some(values.iter().map(|v| v.to_string()).collect()),
+        }
+    }
+
+    fn set_filter_sql(input: &str) -> String {
+        let definitions = vec![
+            multi_definition("color", &["BLUE", "GOLD", "GREEN", "RED", "YELLOW"]),
+            multi_definition(
+                "label",
+                &["50 euros", "50%", "IN_PROGRESS", "INSTALLED", "dit \"or\"", "l'élite", "rouge, vif"],
+            ),
+        ];
+        let ast = analyse_expression(input).unwrap_or_else(|e| panic!("`{}`: {}", input, e.human_error_message()));
+        match resolve_filter_value_types(*ast, definitions).unwrap().ast {
+            FilterExpressionAST::Condition(fc) => build_tag_value_filter(&fc, &TagType::Multi).unwrap(),
+            other => panic!("Expected a condition, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn ut_f0007_060_any() {
+        assert_eq!(
+            "tv.value_multi && ARRAY['GREEN','RED']::text[]",
+            set_filter_sql("(color ANY [RED, GREEN])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_061_no_duplicate() {
+        assert_eq!(
+            "tv.value_multi && ARRAY['GOLD','GREEN']::text[]",
+            set_filter_sql("(color ANY [G%, GREEN])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_062_all() {
+        assert_eq!(
+            "tv.value_multi && ARRAY['GOLD','GREEN']::text[] AND tv.value_multi && ARRAY['RED']::text[]",
+            set_filter_sql("(color ALL [G%, RED])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_063_none() {
+        assert_eq!(
+            "NOT (tv.value_multi && ARRAY['GREEN','RED']::text[])",
+            set_filter_sql("(color NONE [GREEN, RED])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_064_is() {
+        assert_eq!(
+            "tv.value_multi = ARRAY['GREEN','RED']::text[]",
+            set_filter_sql("(color IS [RED, GREEN, RED])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_065_any_empty_list() {
+        assert_eq!(
+            "tv.value_multi = ARRAY[]::text[]",
+            set_filter_sql("(color ANY [])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_066_is_empty_list() {
+        assert_eq!(
+            "tv.value_multi = ARRAY[]::text[]",
+            set_filter_sql("(color IS [])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_067_none_empty_list() {
+        assert_eq!(
+            "tv.value_multi <> ARRAY[]::text[]",
+            set_filter_sql("(color NONE [])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_068_all_empty_list() {
+        assert_eq!(
+            "TRUE",
+            set_filter_sql("(color ALL [])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_069_any_empty_expansion() {
+        assert_eq!(
+            "tv.value_multi && ARRAY[]::text[]",
+            set_filter_sql("(color ANY [Z%])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_070_none_empty_expansion() {
+        assert_eq!(
+            "NOT (tv.value_multi && ARRAY[]::text[])",
+            set_filter_sql("(color NONE [Z%])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_071_all_empty_expansion() {
+        assert_eq!(
+            "tv.value_multi && ARRAY[]::text[] AND tv.value_multi && ARRAY['RED']::text[]",
+            set_filter_sql("(color ALL [Z%, RED])")
+        );
+    }
+
+    #[test]
+    fn ut_f0007_072_single_quote_is_doubled() {
+        assert_eq!(
+            "tv.value_multi && ARRAY['l''élite']::text[]",
+            set_filter_sql(r##"(label ANY ["l'élite"])"##)
+        );
+    }
+
+    #[test]
+    fn ut_f0007_073_double_quote() {
+        assert_eq!(
+            r#"tv.value_multi && ARRAY['dit "or"']::text[]"#,
+            set_filter_sql(r###"(label ANY ["dit #"or#""])"###)
+        );
+    }
+
+    #[test]
+    fn ut_f0007_074_literal_percent() {
+        assert_eq!(
+            "tv.value_multi && ARRAY['50%']::text[]",
+            set_filter_sql(r##"(label ANY ["50#%"])"##)
+        );
+    }
+
+    const SCALAR_OPERATORS: &[ComparisonOperator] = &[
+        ComparisonOperator::EQ,
+        ComparisonOperator::NEQ,
+        ComparisonOperator::GT,
+        ComparisonOperator::GTE,
+        ComparisonOperator::LT,
+        ComparisonOperator::LTE,
+        ComparisonOperator::LIKE,
+    ];
+    const SET_OPERATORS: &[ComparisonOperator] =
+        &[ComparisonOperator::ANY, ComparisonOperator::ALL, ComparisonOperator::NONE, ComparisonOperator::IS];
+
+    fn verify_operator(operator: &ComparisonOperator, tag_type: TagType) -> Result<(), GenerationError> {
+        let fc = FilterCondition {
+            key: "1".to_string(),
+            attribute: "tag".to_string(),
+            operator: operator.clone(),
+            value: FilterValue::ValueSet(vec![]),
+        };
+        let definitions = vec![TagDefinition { tag_names: "tag".to_string(), tag_type, predef_values: None }];
+        verify_filter_conditions(&HashMap::from([("1".to_string(), (0, fc))]), &definitions)
+    }
+
+    #[test]
+    fn ut_f0007_080_scalar_operators_on_a_multi_tag() {
+        for operator in SCALAR_OPERATORS {
+            let result = verify_operator(operator, TagType::Multi);
+            assert!(matches!(result, Err(GenerationError::TagIncompatibleType(_))), "operator {:?}", operator);
+        }
+    }
+
+    #[test]
+    fn ut_f0007_081_set_operators_on_a_multi_tag() {
+        for operator in SET_OPERATORS {
+            assert!(verify_operator(operator, TagType::Multi).is_ok(), "operator {:?}", operator);
+        }
+    }
+
+    #[test]
+    fn ut_f0007_082_set_operators_on_a_scalar_tag() {
+        for tag_type in [TagType::Text, TagType::Bool, TagType::Int, TagType::Double] {
+            for operator in SET_OPERATORS {
+                let result = verify_operator(operator, tag_type);
+                assert!(
+                    matches!(result, Err(GenerationError::TagIncompatibleType(_))),
+                    "operator {:?} on {:?}",
+                    operator,
+                    tag_type
+                );
+            }
         }
     }
 }

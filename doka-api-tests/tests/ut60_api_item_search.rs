@@ -54,7 +54,7 @@ mod api_item_search_tests {
         Ok(())
     }
 
-    /// Broken syntax: single `=` is not a valid operator (the DSL requires `==`).
+    /// Broken syntax: single `=` is not a valid operator (the DFS requires `==`).
     #[test]
     fn t20_search_invalid_operator() -> Result<(), ApiError<'static>> {
         let lookup = Lookup::new("t20_search_invalid_operator", TEST_TO_RUN);

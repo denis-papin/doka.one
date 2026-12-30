@@ -28,6 +28,20 @@ pub(crate) enum ComparisonOperator {
     LT,
     LTE,
     LIKE,
+    // Set operators, for the multi tags only
+    ANY,
+    ALL,
+    NONE,
+    IS,
+}
+
+/// One element of a list, checked against the vocabulary of the tag (F0007)
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedElement {
+    /// The element as written in the filter
+    pub(crate) source: Vec<PatternPart>,
+    /// The values of the vocabulary it stands for. Empty if a pattern matches nothing.
+    pub(crate) values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +51,34 @@ pub(crate) enum FilterValue {
     ValuePattern(Vec<PatternPart>),
     ValueBool(bool),
     ValueDate(NaiveDate),
+    /// List of a set operator, as written
+    ValueList(Vec<Vec<PatternPart>>),
+    /// List of a set operator, after the type resolver
+    ValueSet(Vec<ResolvedElement>),
+}
+
+fn write_pattern(f: &mut fmt::Formatter<'_>, parts: &[PatternPart]) -> fmt::Result {
+    for part in parts {
+        match part {
+            PatternPart::Literal(s) => write!(f, "{}", s)?,
+            PatternPart::AnySequence => write!(f, r"\%\")?,
+        }
+    }
+    Ok(())
+}
+
+fn write_list<'a>(
+    f: &mut fmt::Formatter<'_>,
+    elements: impl Iterator<Item = &'a Vec<PatternPart>>,
+) -> fmt::Result {
+    write!(f, "[")?;
+    for (i, element) in elements.enumerate() {
+        if i > 0 {
+            write!(f, ",")?;
+        }
+        write_pattern(f, element)?;
+    }
+    write!(f, "]")
 }
 
 impl fmt::Display for FilterValue {
@@ -48,15 +90,9 @@ impl fmt::Display for FilterValue {
             FilterValue::ValueString(s) => {
                 write!(f, "{}", s.as_str())
             }
-            FilterValue::ValuePattern(parts) => {
-                for part in parts {
-                    match part {
-                        PatternPart::Literal(s) => write!(f, "{}", s)?,
-                        PatternPart::AnySequence => write!(f, r"\%\")?,
-                    }
-                }
-                Ok(())
-            }
+            FilterValue::ValuePattern(parts) => write_pattern(f, parts),
+            FilterValue::ValueList(elements) => write_list(f, elements.iter()),
+            FilterValue::ValueSet(elements) => write_list(f, elements.iter().map(|e| &e.source)),
             FilterValue::ValueBool(b) => {
                 write!(f, "{}", if *b { "TRUE" } else { "FALSE" })
             }
@@ -266,6 +302,7 @@ fn parse_condition(tokens: &[Token], index: &RefCell<usize>) -> Result<Box<Filte
                         Token::ValueString(op) => FilterValue::ValueString(op.clone().token),
                         Token::ValuePattern(op) => FilterValue::ValuePattern(op.clone().token),
                         Token::ValueBool(op) => FilterValue::ValueBool(op.clone().token),
+                        Token::ValueList(op) => FilterValue::ValueList(op.clone().token),
                         _ => {
                             warn!("Must be a token value"); // TODO NORM
                             return Err(FilterError { char_position: *index.borrow(), error_code: ValueExpected });

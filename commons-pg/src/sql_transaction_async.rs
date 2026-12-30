@@ -163,6 +163,7 @@ fn bind_cell_to_query<'q>(
         CellValue::Int16(value) => query_builder.bind(value),
         CellValue::Double(value) => query_builder.bind(value),
         CellValue::Date(value) => query_builder.bind(value),
+        CellValue::TextArray(value) => query_builder.bind(value),
         // TODO implement CellValue::DateTime(valeue: NaiveDateTime)
         CellValue::SystemTime(value) => {
             let opt_naive_datetime = match value {
@@ -255,6 +256,12 @@ impl SQLQueryBlockAsync {
                         let db_value: Option<&str> =
                             row.try_get(name).map_err(err_fwd!("Error reading column: {}", name))?;
                         let option_cell = CellValue::from_opt_str(db_value);
+                        my_row.insert(name.to_owned(), option_cell);
+                    }
+                    "text[]" | "varchar[]" => {
+                        let db_value: Option<Vec<String>> =
+                            row.try_get(name).map_err(err_fwd!("Error reading column: {}", name))?;
+                        let option_cell = CellValue::TextArray(db_value);
                         my_row.insert(name.to_owned(), option_cell);
                     }
                     "date" => {

@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use log::{debug, error, info};
 use serde::de::DeserializeOwned;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use commons_error::*;
@@ -15,7 +15,7 @@ use commons_services::try_or_return;
 use commons_services::x_request_id::{Follower, XRequestID};
 use dkdto::api_error::ApiError;
 use dkdto::error_codes::{
-    INCORRECT_CHAR_TAG_NAME, INCORRECT_DEFAULT_BOOLEAN_VALUE, INCORRECT_DEFAULT_DATETIME_VALUE,
+    BAD_TAG_DEFINITION, INCORRECT_CHAR_TAG_NAME, INCORRECT_DEFAULT_BOOLEAN_VALUE, INCORRECT_DEFAULT_DATETIME_VALUE,
     INCORRECT_DEFAULT_DATE_VALUE, INCORRECT_DEFAULT_DOUBLE_VALUE, INCORRECT_DEFAULT_INTEGER_VALUE,
     INCORRECT_DEFAULT_LINK_LENGTH, INCORRECT_DEFAULT_STRING_LENGTH, INCORRECT_LENGTH_TAG_NAME, INCORRECT_TAG_TYPE,
     INTERNAL_DATABASE_ERROR, STILL_IN_USE,
@@ -26,6 +26,21 @@ use dkdto::web_types::{
 use doka_cli::request_client::TokenType;
 
 use crate::char_lib::has_not_printable_char;
+
+/// Trim the vocabulary of a `Multi` tag and check it (F0006).
+///
+/// It must have at least one element, no blank element and no duplicate.
+/// The duplicates are compared after trimming and are case-sensitive.
+fn normalize_predef_values(predef_values: Option<&[String]>) -> Result<Vec<String>, &'static ApiError<'static>> {
+    let values: Vec<String> = predef_values.unwrap_or_default().iter().map(|v| v.trim().to_string()).collect();
+
+    let mut unique_values = HashSet::new();
+    if values.is_empty() || values.iter().any(|v| v.is_empty() || !unique_values.insert(v.as_str())) {
+        return Err(&BAD_TAG_DEFINITION);
+    }
+
+    Ok(values)
+}
 
 pub(crate) struct TagDelegate {
     pub session_token: SessionToken,
@@ -92,8 +107,9 @@ impl TagDelegate {
         let name: String = sql_result.get_string("name").ok_or(anyhow!("Wrong name"))?;
         let tag_type = sql_result.get_string("type").ok_or(anyhow!("Wrong tag_type"))?;
         let default_value = sql_result.get_string("default_value"); // optional
+        let predef_values = sql_result.get_text_array("predef_values"); // only for the Multi tags
 
-        Ok(TagElement { tag_id: id, name, tag_type, default_value })
+        Ok(TagElement { tag_id: id, name, tag_type, default_value, predef_values })
     }
 
     /// Search items by id
@@ -112,7 +128,7 @@ impl TagDelegate {
         params.insert("p_tag_id".to_owned(), p_tag_id);
 
         let sql_query = format!(
-            r"SELECT id, name, type, string_tag_length, default_value
+            r"SELECT id, name, type, string_tag_length, default_value, predef_values
                                     FROM cs_{}.tag_definition
                                     WHERE ( id = :p_tag_id OR :p_tag_id IS NULL )
                                     ORDER BY name ",
@@ -175,7 +191,7 @@ impl TagDelegate {
         };
 
         let sql_query = format!(
-            r#"SELECT id, name, type, string_tag_length, default_value
+            r#"SELECT id, name, type, string_tag_length, default_value, predef_values
                    FROM cs_{0}.tag_definition
                    WHERE name IN {1}
                    ORDER BY name"#,
@@ -220,7 +236,7 @@ impl TagDelegate {
         params.insert("p_tag_name".to_owned(), p_tag_name);
 
         let sql_query = format!(
-            r"SELECT id, name, type, string_tag_length, default_value
+            r"SELECT id, name, type, string_tag_length, default_value, predef_values
                                     FROM cs_{}.tag_definition
                                     WHERE ( name = :p_tag_name )
                                     ORDER BY name ",
@@ -236,16 +252,9 @@ impl TagDelegate {
         ))?;
 
         if sql_result.next() {
-            let id: i64 = sql_result.get_int("id").ok_or(anyhow!("Wrong id"))?;
-            let name: String = sql_result.get_string("name").ok_or(anyhow!("Wrong name"))?;
-            let tag_type = sql_result.get_string("type").ok_or(anyhow!("Wrong tag_type"))?;
-            // optional
-            // let string_tag_length = sql_result.get_int_32("string_tag_length");
-            let default_value = sql_result.get_string("default_value");
-
-            log_debug!("Found tag, tag id=[{}], tag_name=[{}], follower=[{}]", id, &name, &self.follower);
-
-            Ok(TagElement { tag_id: id, name, tag_type, default_value })
+            let tag = Self::map_current_row_to_tag(&sql_result)?;
+            log_debug!("Found tag, tag id=[{}], tag_name=[{}], follower=[{}]", tag.tag_id, &tag.name, &self.follower);
+            Ok(tag)
         } else {
             log_error!("💣 Cannot find the tag, tag_name=[{}], follower=[{}]", tag_name, &self.follower);
             Err(anyhow!("Cannot find tag, tag_name=[{}]", tag_name))
@@ -426,21 +435,34 @@ impl TagDelegate {
         add_tag_request: &AddTagRequest,
         customer_code: &str,
     ) -> anyhow::Result<i64> {
+        // The type is accepted in any letter case but always stored in lowercase
+        let tag_type = TagType::from_str(add_tag_request.tag_type.to_lowercase().as_str())
+            .map_err(|_| anyhow!("Wrong tag type, [{}]", &add_tag_request.tag_type))?;
+
+        // A Multi tag has a vocabulary and no default value, the other types have no vocabulary
+        let (default_value, predef_values) = if tag_type == TagType::Multi {
+            let values = normalize_predef_values(add_tag_request.predef_values.as_deref())
+                .map_err(|e| anyhow!("Wrong vocabulary, [{}]", e.message))?;
+            (None, Some(values))
+        } else {
+            (add_tag_request.default_value.as_deref(), None)
+        };
+
         let sql_query = format!(
-            r"INSERT INTO cs_{}.tag_definition(name, string_tag_length, default_value, type)
-	            VALUES (:p_name, :p_string_tag_length , :p_default_value, :p_type)",
+            r"INSERT INTO cs_{}.tag_definition(name, string_tag_length, default_value, type, predef_values)
+	            VALUES (:p_name, :p_string_tag_length , :p_default_value, :p_type, :p_predef_values)",
             customer_code
         );
 
         let sequence_name = format!("cs_{}.tag_definition_id_seq", customer_code);
 
         let length = CellValue::Int32(Some(2000_i32)); // TODO Db column to be removed
-        let default_value = CellValue::from_opt_str(add_tag_request.default_value.as_deref());
         let mut params = HashMap::new();
         params.insert("p_name".to_string(), CellValue::from_raw_string(add_tag_request.name.clone()));
-        params.insert("p_type".to_string(), CellValue::from_raw_string(add_tag_request.tag_type.clone()));
+        params.insert("p_type".to_string(), CellValue::from_raw_str(tag_type.as_str()));
         params.insert("p_string_tag_length".to_string(), length);
-        params.insert("p_default_value".to_string(), default_value);
+        params.insert("p_default_value".to_string(), CellValue::from_opt_str(default_value));
+        params.insert("p_predef_values".to_string(), CellValue::TextArray(predef_values));
 
         let sql_insert = SQLChangeAsync { sql_query, params, sequence_name };
 
@@ -473,6 +495,11 @@ impl TagDelegate {
                 return Err(&INCORRECT_TAG_TYPE);
             }
         };
+
+        // Only a Multi tag has a vocabulary, even an empty one is refused on the other types
+        if tag_type != TagType::Multi && add_tag_request.predef_values.is_some() {
+            return Err(&BAD_TAG_DEFINITION);
+        }
 
         // Check the input values ( ie tag_type, length limit, default_value type, etc )
         match tag_type {
@@ -530,6 +557,10 @@ impl TagDelegate {
                         return Err(&INCORRECT_DEFAULT_DATETIME_VALUE);
                     }
                 }
+            }
+            TagType::Multi => {
+                // The default value is ignored and never stored
+                normalize_predef_values(add_tag_request.predef_values.as_deref())?;
             }
         };
 
@@ -620,5 +651,78 @@ mod test {
         let dt = Utc::now();
         let s = dt.to_rfc3339();
         dbg!(s);
+    }
+
+    // === F0006 : multi-valued tags ===
+
+    use commons_services::token_lib::SessionToken;
+    use commons_services::x_request_id::XRequestID;
+    use dkdto::error_codes::{BAD_TAG_DEFINITION, INCORRECT_TAG_TYPE};
+    use dkdto::web_types::AddTagRequest;
+
+    use super::{normalize_predef_values, TagDelegate};
+
+    const SCALAR_TYPES: &[&str] = &["text", "bool", "int", "decimal", "date", "datetime", "link"];
+
+    fn vocabulary(values: &[&str]) -> Option<Vec<String>> {
+        Some(values.iter().map(|v| v.to_string()).collect())
+    }
+
+    /// Return the error message of the check, or None if the definition is correct
+    fn check(tag_type: &str, default_value: Option<&str>, predef_values: Option<Vec<String>>) -> Option<String> {
+        let delegate = TagDelegate::new(SessionToken("sid".to_string()), XRequestID::from_value(Some(1)));
+        let request = AddTagRequest {
+            name: "color".to_string(),
+            tag_type: tag_type.to_string(),
+            default_value: default_value.map(|v| v.to_string()),
+            predef_values,
+        };
+        delegate.check_input_values(&request).err().map(|e| e.message.to_string())
+    }
+
+    #[test]
+    fn f0006_vocabulary_is_trimmed_and_keeps_its_order() {
+        let values = normalize_predef_values(vocabulary(&[" RED ", "BLUE", "red"]).as_deref()).unwrap();
+        assert_eq!(vec!["RED", "BLUE", "red"], values);
+    }
+
+    #[test]
+    fn f0006_wrong_vocabularies_are_rejected() {
+        let wrong = [
+            None,
+            vocabulary(&[]),
+            vocabulary(&["RED", ""]),
+            vocabulary(&["RED", "   "]),
+            vocabulary(&["RED", "BLUE", "RED"]),
+            vocabulary(&["RED", " RED "]),
+        ];
+        for predef_values in wrong {
+            let message = check("multi", None, predef_values.clone());
+            assert_eq!(Some(BAD_TAG_DEFINITION.message.to_string()), message, "vocabulary=[{:?}]", predef_values);
+        }
+    }
+
+    #[test]
+    fn f0006_multi_tag_is_accepted_in_any_case_and_ignores_the_default_value() {
+        assert_eq!(None, check("multi", None, vocabulary(&["BLUE", "RED"])));
+        assert_eq!(None, check("MULTI", None, vocabulary(&["BLUE", "RED"])));
+        assert_eq!(None, check("multi", Some("PURPLE"), vocabulary(&["BLUE", "RED"])));
+    }
+
+    #[test]
+    fn f0006_scalar_tags_have_no_vocabulary() {
+        for tag_type in SCALAR_TYPES {
+            assert_eq!(None, check(tag_type, None, None), "type=[{}]", tag_type);
+            for predef_values in [vocabulary(&["S", "M"]), vocabulary(&[])] {
+                let message = check(tag_type, None, predef_values);
+                assert_eq!(Some(BAD_TAG_DEFINITION.message.to_string()), message, "type=[{}]", tag_type);
+            }
+        }
+    }
+
+    #[test]
+    fn f0006_unknown_type_is_checked_before_the_vocabulary() {
+        assert_eq!(Some(INCORRECT_TAG_TYPE.message.to_string()), check("multivalue", None, vocabulary(&["RED"])));
+        assert_eq!(Some(INCORRECT_TAG_TYPE.message.to_string()), check("multivalue", None, None));
     }
 }

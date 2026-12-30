@@ -54,7 +54,36 @@ fn enum_tag_value_from_cell(tag_type: &TagType, cell: Option<&CellValue>) -> Enu
                 .map(date_time_to_iso);
             EnumTagValue::DateTime(opt_iso_dt_str)
         }
+        TagType::Multi => EnumTagValue::Multi(cell.and_then(CellValue::inner_value_text_array)),
     }
+}
+
+/// Check the value of a tag and return it in the form to store.
+///
+/// Every element of a set must belong to the vocabulary of the tag, exactly as written.
+/// The set is then sorted, without duplicates: the operator `IS` relies on this form.
+/// A scalar value is returned unchanged.
+fn normalize_tag_value(value: &EnumTagValue, predef_values: Option<&[String]>) -> anyhow::Result<EnumTagValue> {
+    let EnumTagValue::Multi(o_values) = value else {
+        return Ok(value.clone());
+    };
+
+    let mut values = o_values.clone().ok_or(anyhow!("A set of values is expected, use [] for the empty set"))?;
+
+    let vocabulary = predef_values.unwrap_or_default();
+    if let Some(unknown) = values.iter().find(|v| !vocabulary.contains(v)) {
+        return Err(anyhow!("The value is not in the vocabulary of the tag, value=[{}]", unknown));
+    }
+
+    values.sort();
+    values.dedup();
+    Ok(EnumTagValue::Multi(Some(values)))
+}
+
+/// What we need to know about a tag before we write its value on an item
+struct ItemTagDefinition {
+    tag_id: i64,
+    predef_values: Option<Vec<String>>,
 }
 
 pub(crate) struct ItemDelegate {
@@ -206,7 +235,7 @@ impl ItemDelegate {
 
         let sql_query = format!(
             r"SELECT td.name, td.type, tv.id, tv.tag_id, tv.item_id, tv.value_string, tv.value_integer, tv.value_double,
-                tv.value_date, tv.value_datetime, tv.value_boolean
+                tv.value_date, tv.value_datetime, tv.value_boolean, tv.value_multi
                 FROM cs_{}.tag_value tv
                 INNER JOIN cs_{}.tag_definition td ON td.id = tv.tag_id
                 WHERE tv.item_id = :p_item_id ",
@@ -239,6 +268,7 @@ impl ItemDelegate {
                 TagType::Double => enum_tag_value_from_cell(&tt, sql_result.get_cell("value_double")),
                 TagType::Date => enum_tag_value_from_cell(&tt, sql_result.get_cell("value_date")),
                 TagType::DateTime => enum_tag_value_from_cell(&tt, sql_result.get_cell("value_datetime")),
+                TagType::Multi => enum_tag_value_from_cell(&tt, sql_result.get_cell("value_multi")),
             };
 
             let tv = TagValueElement { tag_value_id, item_id: row_item_id, tag_id, tag_name, value };
@@ -571,7 +601,7 @@ impl ItemDelegate {
     ) -> Result<(), &ApiError<'static>> {
         for tag in properties {
             // Check / Define the property
-            let tag_id = match (tag.tag_id, &tag.tag_name) {
+            let tag_definition = match (tag.tag_id, &tag.tag_name) {
                 (None, None) => {
                     // Impossible case, return an error.
                     log_error!("💣 A tag must have a tag_id or a tag_name, follower=[{}]", &self.follower);
@@ -580,7 +610,7 @@ impl ItemDelegate {
                 (Some(tag_id), None) => {
                     // Tag id only, verify if the tag exists, return the tag_id
                     // Any case with a tag_name provided, check / create, return the tag_id
-                    let Ok(tid) =
+                    let Ok(definition) =
                         self.check_tag_id_validity(&mut trans, tag_id, tag, customer_code).await.map_err(err_fwd!(
                             "💣 The definition of the new tag failed, tag name=[{:?}], follower=[{}]",
                             tag,
@@ -590,12 +620,16 @@ impl ItemDelegate {
                         //let message = format!("tag_id: [{}]", &tag_id);
                         return Err(&MISSING_TAG_FOR_ITEM);
                     };
-                    log_info!("😎 The tag is already in the system, tag id=[{}], follower=[{}]", tid, &self.follower);
-                    tid
+                    log_info!(
+                        "😎 The tag is already in the system, tag id=[{}], follower=[{}]",
+                        definition.tag_id,
+                        &self.follower
+                    );
+                    definition
                 }
                 (_, Some(_tag_name)) => {
                     // Any case with a tag_name provided, check / create , return the tag_id
-                    let Ok(tid) = self.define_tag_if_needed(&mut trans, tag, customer_code).await.map_err(err_fwd!(
+                    let Ok(definition) = self.define_tag_if_needed(&mut trans, tag, customer_code).await.map_err(err_fwd!(
                         "💣 The definition of the new tag failed, tag name=[{:?}], follower=[{}]",
                         tag,
                         &self.follower
@@ -603,9 +637,21 @@ impl ItemDelegate {
                         //let message = format!("tag_name: [{}]", &tag_name);
                         return Err(&BAD_TAG_FOR_ITEM);
                     };
-                    log_info!("The tag is in the system, tag id=[{:?}], follower=[{}]", tid, &self.follower);
-                    tid
+                    log_info!("The tag is in the system, tag id=[{}], follower=[{}]", definition.tag_id, &self.follower);
+                    definition
                 }
+            };
+            let tag_id = tag_definition.tag_id;
+
+            // Must be done here: any error raised by the insert or the update below becomes a 503
+            let Ok(value) =
+                normalize_tag_value(&tag.value, tag_definition.predef_values.as_deref()).map_err(err_fwd!(
+                    "💣 The value is not valid for the tag, tag=[{:?}], follower=[{}]",
+                    tag,
+                    &self.follower
+                ))
+            else {
+                return Err(&BAD_TAG_FOR_ITEM);
             };
 
             // Verify if the tag exists on the item
@@ -617,7 +663,7 @@ impl ItemDelegate {
                             let add_tag_value = AddTagValue {
                                 tag_id: Some(tag_id),
                                 tag_name: tag.tag_name.clone(),
-                                value: tag.value.clone(),
+                                value,
                             };
 
                             if self
@@ -655,7 +701,7 @@ impl ItemDelegate {
                             let add_tag_value = AddTagValue {
                                 tag_id: Some(tag_id),
                                 tag_name: tag.tag_name.clone(),
-                                value: tag.value.clone(),
+                                value,
                             };
 
                             if self
@@ -713,7 +759,8 @@ impl ItemDelegate {
                                                 value_integer = :p_value_integer,
                                                 value_double = :p_value_double,
                                                 value_date = :p_val_date,
-                                                value_datetime = :p_value_datetime
+                                                value_datetime = :p_value_datetime,
+                                                value_multi = :p_value_multi
                                             WHERE id = :p_tag_value_id
                                                  ",
             customer_code
@@ -836,7 +883,7 @@ impl ItemDelegate {
         tag_id: i64,
         prop: &AddTagValue,
         customer_code: &str,
-    ) -> anyhow::Result<i64> {
+    ) -> anyhow::Result<ItemTagDefinition> {
         // Find tag by name
         let session_token = self.session_token.clone();
         let tag_delegate = TagDelegate::new(session_token, self.follower.x_request_id.clone());
@@ -861,7 +908,7 @@ impl ItemDelegate {
 
         log_info!("Tag is valid, tag_id=[{}], follower=[{}]", tag_id, &self.follower);
 
-        Ok(tag_id)
+        Ok(ItemTagDefinition { tag_id, predef_values: tag.predef_values.clone() })
     }
 
     ///
@@ -870,7 +917,7 @@ impl ItemDelegate {
         trans: &mut SQLTransactionAsync<'_>,
         prop: &AddTagValue,
         customer_code: &str,
-    ) -> anyhow::Result<i64> {
+    ) -> anyhow::Result<ItemTagDefinition> {
         let Some(tag_name) = &prop.tag_name else {
             return Err(anyhow!("Tag name cannot be empty, follower=[{}]", &self.follower));
         };
@@ -878,17 +925,36 @@ impl ItemDelegate {
         // Find tag by name
         let session_token = self.session_token.clone();
         let tag_delegate = TagDelegate::new(session_token, self.follower.x_request_id.clone());
-        let tag_id = match tag_delegate.search_tag_by_name(trans, tag_name.as_str(), customer_code).await {
+        let is_multi_value = matches!(prop.value, EnumTagValue::Multi(_));
+        let definition = match tag_delegate.search_tag_by_name(trans, tag_name.as_str(), customer_code).await {
             Ok(tag) => {
                 // We found the tag by it's name
-                tag.tag_id
+                if (tag.tag_type == TagType::Multi.as_str()) != is_multi_value {
+                    return Err(anyhow!(
+                        "Only a multi tag holds a set of values, tag_name=[{}], tag_type=[{}], follower=[{}]",
+                        tag_name,
+                        &tag.tag_type,
+                        &self.follower
+                    ));
+                }
+                ItemTagDefinition { tag_id: tag.tag_id, predef_values: tag.predef_values }
             }
             Err(_) => {
+                // An item does not give the vocabulary, so a multi tag cannot be created on the fly
+                if is_multi_value {
+                    return Err(anyhow!(
+                        "A multi tag must be created before it is used, tag_name=[{}], follower=[{}]",
+                        tag_name,
+                        &self.follower
+                    ));
+                }
+
                 // We did not find the tag, we simply create a new one
                 let add_tag_request = AddTagRequest {
                     name: tag_name.clone(),
                     tag_type: Self::enum_tag_value_to_tag_type(&prop),
                     default_value: None,
+                    predef_values: None, // only scalar tags are created on the fly
                 };
 
                 if let Err(err) = tag_delegate.check_input_values(&add_tag_request) {
@@ -906,11 +972,11 @@ impl ItemDelegate {
                     .await
                     .map_err(tr_fwd!())?;
                 log_info!("😎 Defined the tag, tag_id=[{}], follower=[{}]", tag_id, &self.follower);
-                tag_id
+                ItemTagDefinition { tag_id, predef_values: None }
             }
         };
 
-        Ok(tag_id)
+        Ok(definition)
     }
 
     fn enum_tag_value_to_tag_type(prop: &AddTagValue) -> String {
@@ -922,6 +988,7 @@ impl ItemDelegate {
             EnumTagValue::SimpleDate(_) => TagType::Date.as_str(),
             EnumTagValue::DateTime(_) => TagType::DateTime.as_str(),
             EnumTagValue::Link(_) => TagType::Link.as_str(),
+            EnumTagValue::Multi(_) => TagType::Multi.as_str(),
         }
         .to_string()
     }
@@ -939,8 +1006,8 @@ impl ItemDelegate {
         // FIXME BUG: we named the variable :p_val_date because otherwise it conflict with :p_value_datetime
         //              the replacement expression should be ":variable:" to avoid this case
         let sql_query = format!(
-            r"INSERT INTO cs_{}.tag_value (tag_id, item_id, value_boolean, value_string, value_integer, value_double, value_date, value_datetime)
-                 VALUES (:p_tag_id, :p_item_id, :p_value_boolean, :p_value_string, :p_value_integer, :p_value_double, :p_val_date, :p_value_datetime) ",
+            r"INSERT INTO cs_{}.tag_value (tag_id, item_id, value_boolean, value_string, value_integer, value_double, value_date, value_datetime, value_multi)
+                 VALUES (:p_tag_id, :p_item_id, :p_value_boolean, :p_value_string, :p_value_integer, :p_value_double, :p_val_date, :p_value_datetime, :p_value_multi) ",
             customer_code
         );
 
@@ -974,6 +1041,7 @@ impl ItemDelegate {
         params.insert("p_value_double".to_string(), CellValue::Double(None));
         params.insert("p_val_date".to_string(), CellValue::Date(None));
         params.insert("p_value_datetime".to_string(), CellValue::SystemTime(None));
+        params.insert("p_value_multi".to_string(), CellValue::TextArray(None));
 
         match &tag.value {
             EnumTagValue::Text(tv) => {
@@ -1019,6 +1087,9 @@ impl ItemDelegate {
             EnumTagValue::Link(tv) => {
                 params.insert("p_value_string".to_string(), CellValue::String(tv.clone()));
             }
+            EnumTagValue::Multi(tv) => {
+                params.insert("p_value_multi".to_string(), CellValue::TextArray(tv.clone()));
+            }
         }
         params
     }
@@ -1039,5 +1110,72 @@ impl ItemDelegate {
     {
         let f = Self::web_type_error::<T>();
         move |e| f(e).into_with_context()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    // cargo test --color=always --bin document-server item::tests  [ -- --show-output]
+
+    use dkdto::web_types::EnumTagValue;
+
+    use crate::filter::to_sql_text_array;
+    use crate::item::normalize_tag_value;
+
+    const COLOR: &[&str] = &["BLUE", "GOLD", "GREEN", "RED", "YELLOW"];
+    const LABEL: &[&str] =
+        &["50 euros", "50%", "IN_PROGRESS", "INSTALLED", "dit \"or\"", "l'élite", "rouge, vif"];
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    /// Return the set to store, or None if the value is refused
+    fn normalize(values: Option<&[&str]>, vocabulary: &[&str]) -> Option<Vec<String>> {
+        match normalize_tag_value(&EnumTagValue::Multi(values.map(strings)), Some(&strings(vocabulary))) {
+            Ok(EnumTagValue::Multi(stored)) => stored,
+            Ok(other) => panic!("Expected a set, got {:?}", other),
+            Err(_) => None,
+        }
+    }
+
+    #[test]
+    fn ut_f0007_090_sorted_without_duplicates() {
+        assert_eq!(Some(strings(&["BLUE", "RED"])), normalize(Some(&["RED", "BLUE", "RED"]), COLOR));
+    }
+
+    #[test]
+    fn ut_f0007_091_empty_set() {
+        assert_eq!(Some(vec![]), normalize(Some(&[]), COLOR));
+    }
+
+    #[test]
+    fn ut_f0007_092_value_outside_the_vocabulary() {
+        assert_eq!(None, normalize(Some(&["RED", "PURPLE"]), COLOR));
+    }
+
+    #[test]
+    fn ut_f0007_093_letter_case_counts() {
+        assert_eq!(None, normalize(Some(&["red"]), COLOR));
+    }
+
+    #[test]
+    fn ut_f0007_094_no_trimming() {
+        assert_eq!(None, normalize(Some(&[" RED "]), COLOR));
+    }
+
+    #[test]
+    fn ut_f0007_095_missing_set() {
+        assert_eq!(None, normalize(None, COLOR));
+    }
+
+    /// If the stored set and the SQL of `IS` were sorted differently, `IS` would never match
+    #[test]
+    fn ut_f0007_096_writes_and_filters_sort_alike() {
+        let values = ["IN_PROGRESS", "l'élite", "INSTALLED", "50%"];
+        let stored = normalize(Some(&values), LABEL).unwrap();
+        let literals: Vec<String> = stored.iter().map(|v| format!("'{}'", v.replace('\'', "''"))).collect();
+        assert_eq!(format!("ARRAY[{}]::text[]", literals.join(",")), to_sql_text_array(&strings(&values)));
     }
 }

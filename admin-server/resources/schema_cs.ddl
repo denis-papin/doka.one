@@ -74,6 +74,7 @@ CREATE TABLE tag_definition (
 	"type" varchar(25) NOT NULL,
 	string_tag_length int4 NULL,
 	default_value varchar(255) NULL,
+	predef_values text[] NULL,
 	CONSTRAINT length_limit CHECK (((string_tag_length >= 0) AND (string_tag_length <= 10000000))),
 	CONSTRAINT tag_name_uk UNIQUE (name),
 	CONSTRAINT tag_pk PRIMARY KEY (id)
@@ -96,6 +97,7 @@ CREATE TABLE tag_value (
 	value_date date NULL,
 	value_datetime timestamp(0) NULL,
 	value_boolean bool NULL,
+	value_multi text[] NULL,
 	CONSTRAINT tag_value_pk PRIMARY KEY (id),
 	CONSTRAINT fk_tag_value_item_id FOREIGN KEY (item_id) REFERENCES item(id)
 );
@@ -105,6 +107,7 @@ CREATE INDEX tag_value_double_idx ON tag_value USING btree (value_double);
 CREATE INDEX tag_value_integer_idx ON tag_value USING btree (value_integer);
 CREATE INDEX tag_value_str_like_gin_idx ON tag_value USING gin (public.unaccent_lower((value_string)::text) public.gin_trgm_ops);
 CREATE INDEX tag_value_str_sort_btree_idx ON tag_value USING btree (public.unaccent_lower((value_string)::text) COLLATE "C");
+CREATE INDEX tag_value_multi_gin_idx ON tag_value USING gin (value_multi);
 
 CREATE UNIQUE INDEX tag_value_tag_item_udx ON tag_value  USING btree (tag_id, item_id);
 

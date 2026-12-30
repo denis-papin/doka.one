@@ -71,6 +71,9 @@ pub(crate) fn parse_query<'a>(
             CellValue::SystemTime(st) => {
                 v_params.push(st);
             }
+            CellValue::TextArray(values) => {
+                v_params.push(values);
+            }
         }
 
         counter = counter + 1;
@@ -255,6 +258,14 @@ impl SQLDataSet {
         cell.inner_value_string()
     }
 
+    pub fn get_text_array(&self, col_name: &str) -> Option<Vec<String>> {
+        if self.position < 1 || self.position > self.data.len() {
+            return None;
+        }
+        let cell = self.data.deref().get(self.position - 1)?.get(col_name)?;
+        cell.inner_value_text_array()
+    }
+
     pub fn get_timestamp(&self, col_name: &str) -> Option<SystemTime> {
         if self.position < 1 || self.position > self.data.len() {
             return None;
@@ -337,6 +348,7 @@ pub enum CellValue {
     Date(Option<NaiveDate>),
     // TODO replace it with a NativeDateTime
     SystemTime(Option<SystemTime>),
+    TextArray(Option<Vec<String>>),
 }
 
 impl CellValue {
@@ -388,6 +400,14 @@ impl CellValue {
 
     pub fn inner_value_string(&self) -> Option<String> {
         if let CellValue::String(val) = self {
+            val.clone()
+        } else {
+            None
+        }
+    }
+
+    pub fn inner_value_text_array(&self) -> Option<Vec<String>> {
+        if let CellValue::TextArray(val) = self {
             val.clone()
         } else {
             None
