@@ -1,9 +1,10 @@
 use crate::filter::filter_ast::{parse_tokens, ComparisonOperator, FilterCondition, FilterExpressionAST, FilterValue};
-use crate::filter::filter_lexer::{lex3, FilterError, PatternPart};
+use crate::filter::filter_lexer::{lex3, pattern_to_text, FilterError, PatternPart};
 use crate::filter::filter_normalizer::normalize_lexeme;
 use crate::parser_log;
 use commons_error::*;
 use log::error;
+use std::collections::BTreeSet;
 
 pub(crate) mod filter_ast;
 pub(crate) mod filter_lexer;
@@ -37,6 +38,10 @@ pub(crate) fn to_sql_form(filter_expression: &FilterExpressionAST) -> Result<Str
                 ComparisonOperator::GTE => ">=",
                 ComparisonOperator::LTE => "<=",
                 ComparisonOperator::LIKE => "LIKE",
+                ComparisonOperator::ANY => "ANY",
+                ComparisonOperator::ALL => "ALL",
+                ComparisonOperator::NONE => "NONE",
+                ComparisonOperator::IS => "IS",
             };
 
             let value_sql = to_sql_literal(value, operator);
@@ -118,16 +123,23 @@ pub(crate) fn to_sql_literal(value: &FilterValue, operator: &ComparisonOperator)
         FilterValue::ValueDate(d) => format!("DATE '{}'", d),
         FilterValue::ValuePattern(parts) => {
             // Defensive: the parser only emits `ValuePattern` paired with `LIKE`.
-            let mut joined = String::new();
-            for part in parts {
-                match part {
-                    PatternPart::AnySequence => joined.push('%'),
-                    PatternPart::Literal(lit) => joined.push_str(lit),
-                }
-            }
-            format!("'{}'", joined.replace('\'', "''"))
+            format!("'{}'", pattern_to_text(parts).replace('\'', "''"))
         }
+        FilterValue::ValueList(elements) => {
+            // Defensive: the type resolver replaces the list of a multi tag, and no other tag accepts a list.
+            let texts: Vec<String> = elements.iter().map(|e| pattern_to_text(e)).collect();
+            to_sql_text_array(&texts)
+        }
+        FilterValue::ValueSet(elements) => to_sql_text_array(elements.iter().flat_map(|e| &e.values)),
     }
+}
+
+/// Render values as a PostgreSQL `text[]`, sorted and without duplicates, like the sets stored in
+/// `tag_value.value_multi` (F0007 rules 3 and 6). The cast is mandatory for an empty array.
+pub(crate) fn to_sql_text_array<'a>(values: impl IntoIterator<Item = &'a String>) -> String {
+    let sorted: BTreeSet<&String> = values.into_iter().collect();
+    let literals: Vec<String> = sorted.iter().map(|v| format!("'{}'", v.replace('\'', "''"))).collect();
+    format!("ARRAY[{}]::text[]", literals.join(","))
 }
 
 #[cfg(test)]
@@ -520,6 +532,213 @@ mod tests {
                 to_canonical_form(ast.as_ref()).unwrap()
             ),
             Err(_) => {}
+        }
+    }
+
+    // === UT-F0007 : list syntax ===
+
+    use crate::filter::filter_ast::{FilterExpressionAST, FilterValue};
+    use crate::filter::filter_lexer::PatternPart;
+
+    fn lit(s: &str) -> PatternPart {
+        PatternPart::Literal(s.to_string())
+    }
+
+    /// Check the elements of the list and the canonical form of a single condition
+    fn assert_list(input: &str, expected: Vec<Vec<PatternPart>>, canonical: &str) {
+        let ast = analyse_expression(input).unwrap_or_else(|e| panic!("`{}`: {}", input, e.human_error_message()));
+        let FilterExpressionAST::Condition(fc) = ast.as_ref() else { panic!("Expected a condition for `{}`", input) };
+        let FilterValue::ValueList(elements) = &fc.value else { panic!("Expected a list, got {:?}", fc.value) };
+        assert_eq!(&expected, elements, "input `{}`", input);
+        assert_eq!(canonical, to_canonical_form(ast.as_ref()).unwrap(), "input `{}`", input);
+    }
+
+    #[test]
+    fn ut_f0007_001_literals() {
+        assert_list("(color ANY [GREEN, RED])", vec![vec![lit("GREEN")], vec![lit("RED")]], "[color<ANY>[GREEN,RED]]");
+    }
+
+    #[test]
+    fn ut_f0007_002_single_element() {
+        assert_list("(color ALL [RED])", vec![vec![lit("RED")]], "[color<ALL>[RED]]");
+    }
+
+    #[test]
+    fn ut_f0007_003_empty_list() {
+        assert_list("(color IS [])", vec![], "[color<IS>[]]");
+        assert_list("(color IS [  ])", vec![], "[color<IS>[]]");
+    }
+
+    #[test]
+    fn ut_f0007_004_spaces_around_elements() {
+        assert_list(
+            "(color NONE[ GREEN ,RED ])",
+            vec![vec![lit("GREEN")], vec![lit("RED")]],
+            "[color<NONE>[GREEN,RED]]",
+        );
+    }
+
+    #[test]
+    fn ut_f0007_005_wildcard() {
+        assert_list(
+            "(color ANY [G%, RED])",
+            vec![vec![lit("G"), PatternPart::AnySequence], vec![lit("RED")]],
+            r"[color<ANY>[G\%\,RED]]",
+        );
+    }
+
+    #[test]
+    fn ut_f0007_006_quotes_are_optional() {
+        assert_list(
+            r#"(color ANY ["GREEN", RED])"#,
+            vec![vec![lit("GREEN")], vec![lit("RED")]],
+            "[color<ANY>[GREEN,RED]]",
+        );
+    }
+
+    #[test]
+    fn ut_f0007_007_quoted_comma() {
+        assert_list(r#"(label ANY ["rouge, vif"])"#, vec![vec![lit("rouge, vif")]], "[label<ANY>[rouge, vif]]");
+    }
+
+    #[test]
+    fn ut_f0007_008_quoted_brackets() {
+        assert_list(
+            r#"(label ANY ["(brun)", "[vert]"])"#,
+            vec![vec![lit("(brun)")], vec![lit("[vert]")]],
+            "[label<ANY>[(brun),[vert]]]",
+        );
+    }
+
+    #[test]
+    fn ut_f0007_009_escaped_quote_and_hash() {
+        assert_list(
+            r###"(label ANY ["dit #"or#"", "n##1"])"###,
+            vec![vec![lit("dit \"or\"")], vec![lit("n#1")]],
+            r##"[label<ANY>[dit "or",n#1]]"##,
+        );
+    }
+
+    #[test]
+    fn ut_f0007_010_escaped_percent_is_a_literal() {
+        assert_list(r#"(label ANY ["50#%"])"#, vec![vec![lit("50%")]], "[label<ANY>[50%]]");
+    }
+
+    #[test]
+    fn ut_f0007_011_quoted_percent_is_a_wildcard() {
+        assert_list(
+            r#"(label ANY ["50%"])"#,
+            vec![vec![lit("50"), PatternPart::AnySequence]],
+            r"[label<ANY>[50\%\]]",
+        );
+    }
+
+    #[test]
+    fn ut_f0007_012_repeated_wildcards_count_as_one() {
+        assert_list("(color ANY [%%])", vec![vec![PatternPart::AnySequence]], r"[color<ANY>[\%\]]");
+    }
+
+    #[test]
+    fn ut_f0007_013_list_next_to_other_conditions() {
+        assert_canonical(
+            "(color ANY [GREEN, RED]) AND (age > 18 OR color IS [])",
+            "([color<ANY>[GREEN,RED]]AND([age<GT>18]OR[color<IS>[]]))",
+        );
+        // Without any parenthesis, the condition ends with the list
+        assert_canonical("color ANY [GREEN, RED] AND age > 18", "([color<ANY>[GREEN,RED]]AND[age<GT>18])");
+    }
+
+    #[test]
+    fn ut_f0007_020_any_without_brackets() {
+        assert_error_code("(color ANY RED)", FilterErrorCode::ListExpected);
+    }
+
+    #[test]
+    fn ut_f0007_021_any_with_a_string() {
+        assert_error_code(r#"(color ANY "RED")"#, FilterErrorCode::ListExpected);
+    }
+
+    #[test]
+    fn ut_f0007_022_any_without_value() {
+        assert_error_code("(color ANY )", FilterErrorCode::ListExpected);
+        assert_error_code("(color ANY)", FilterErrorCode::ListExpected);
+        assert_error_code("color ANY", FilterErrorCode::ListExpected);
+    }
+
+    #[test]
+    fn ut_f0007_023_list_after_scalar_operator() {
+        assert_error_code("(color == [RED])", FilterErrorCode::UnexpectedList);
+    }
+
+    #[test]
+    fn ut_f0007_024_quoted_list_after_scalar_operator() {
+        assert_error_code(r#"(color == ["RED"])"#, FilterErrorCode::UnexpectedList);
+    }
+
+    #[test]
+    fn ut_f0007_025_list_not_closed_before_parenthesis() {
+        assert_error_code("(color ANY [RED)", FilterErrorCode::UnclosedList);
+    }
+
+    #[test]
+    fn ut_f0007_026_list_not_closed_at_the_end() {
+        assert_error_code("color ANY [RED", FilterErrorCode::UnclosedList);
+    }
+
+    #[test]
+    fn ut_f0007_027_missing_last_element() {
+        assert_error_code("(color ANY [RED,])", FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_028_missing_first_element() {
+        assert_error_code("(color ANY [,RED])", FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_029_missing_middle_element() {
+        assert_error_code("(color ANY [RED,,BLUE])", FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_030_bare_space() {
+        assert_error_code("(color ANY [DARK BLUE])", FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_031_bare_accent() {
+        assert_error_code("(color ANY [foncé])", FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_032_missing_separator() {
+        assert_error_code(r#"(color ANY ["RED" BLUE])"#, FilterErrorCode::InvalidListElement);
+    }
+
+    #[test]
+    fn ut_f0007_033_unclosed_quote() {
+        assert_error_code(r#"(color ANY ["RED])"#, FilterErrorCode::UnclosedQuote);
+    }
+
+    #[test]
+    fn ut_f0007_034_wrong_escape() {
+        assert_error_code(r#"(color ANY ["n#1"])"#, FilterErrorCode::InvalidEscapeSequence);
+    }
+
+    #[test]
+    fn ut_f0007_035_lowercase_operator() {
+        assert_error_code("(color any [RED])", FilterErrorCode::UnknownFilterOperator);
+    }
+
+    #[test]
+    fn ut_f0007_036_error_position() {
+        match analyse_expression("(color ANY [RED,,BLUE])") {
+            Ok(_) => panic!("Expected an error"),
+            Err(e) => {
+                // Positions start at 1: the second comma is the 17th char
+                assert_eq!(17, e.char_position);
+                assert_eq!("Invalid element in the list at position 17", e.human_error_message());
+            }
         }
     }
 }

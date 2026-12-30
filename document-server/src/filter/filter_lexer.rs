@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::filter::filter_lexer::Token::{LogicalClose, LogicalOpen};
 use crate::filter::ComparisonOperator;
-use crate::filter::ComparisonOperator::{EQ, GT, GTE, LIKE, LT, LTE, NEQ};
+use crate::filter::ComparisonOperator::{ALL, ANY, EQ, GT, GTE, IS, LIKE, LT, LTE, NEQ, NONE};
 use commons_error::*;
 use log::error;
 use regex::Regex;
@@ -27,7 +27,7 @@ impl<T> PositionalToken<T> {
     }
 }
 
-/// One segment of a `LIKE` value, as captured by the lexer.
+/// One segment of a `LIKE` value or of a list element, as captured by the lexer.
 ///
 /// A bare `%` in the source (inside a `LIKE` string literal) becomes an
 /// `AnySequence`. An escaped `#%` is consumed as a literal `%` and ends up
@@ -40,6 +40,17 @@ pub(crate) enum PatternPart {
     AnySequence,
 }
 
+/// The text of a pattern, where a wildcard is printed as a plain `%`
+pub(crate) fn pattern_to_text(parts: &[PatternPart]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            PatternPart::Literal(s) => s.as_str(),
+            PatternPart::AnySequence => "%",
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Token {
     Attribute(PositionalToken<String>),
@@ -48,6 +59,8 @@ pub(crate) enum Token {
     ValueString(PositionalToken<String>),
     ValuePattern(PositionalToken<Vec<PatternPart>>),
     ValueBool(PositionalToken<bool>),
+    /// The whole list `[elt, elt, ...]` is a single token: the normalizer relies on it (F0007)
+    ValueList(PositionalToken<Vec<Vec<PatternPart>>>),
     BinaryLogicalOperator(PositionalToken<LogicalOperator>),
     ConditionOpen(PositionalToken<()>),  // [
     ConditionClose(PositionalToken<()>), // ]
@@ -85,6 +98,7 @@ impl Token {
             Token::ValueString(p) => p.position,
             Token::ValuePattern(p) => p.position,
             Token::ValueBool(p) => p.position,
+            Token::ValueList(p) => p.position,
             Token::BinaryLogicalOperator(p) => p.position,
             Token::ConditionOpen(p) => p.position,
             Token::ConditionClose(p) => p.position,
@@ -101,6 +115,7 @@ impl Token {
             Token::ValueString(p) => p.position = (p.position as i32 + nb) as usize,
             Token::ValuePattern(p) => p.position = (p.position as i32 + nb) as usize,
             Token::ValueBool(p) => p.position = (p.position as i32 + nb) as usize,
+            Token::ValueList(p) => p.position = (p.position as i32 + nb) as usize,
             Token::BinaryLogicalOperator(p) => p.position = (p.position as i32 + nb) as usize,
             Token::ConditionOpen(p) => p.position = (p.position as i32 + nb) as usize,
             Token::ConditionClose(p) => p.position = (p.position as i32 + nb) as usize,
@@ -137,6 +152,10 @@ impl fmt::Display for Token {
                     ComparisonOperator::LT => "<",
                     ComparisonOperator::LTE => "<=",
                     ComparisonOperator::LIKE => "LIKE",
+                    ComparisonOperator::ANY => "ANY",
+                    ComparisonOperator::ALL => "ALL",
+                    ComparisonOperator::NONE => "NONE",
+                    ComparisonOperator::IS => "IS",
                 }
             ),
             Token::ValueInt(pt) => write!(f, "{}", pt.token),
@@ -152,6 +171,9 @@ impl fmt::Display for Token {
                 write!(f, "\"")
             }
             Token::ValueBool(pt) => write!(f, "{}", pt.token),
+            Token::ValueList(pt) => {
+                write!(f, "[{}]", pt.token.iter().map(|e| pattern_to_text(e)).collect::<Vec<_>>().join(","))
+            }
             Token::BinaryLogicalOperator(pt) => write!(
                 f,
                 "{}",
@@ -179,6 +201,12 @@ enum ConditionExpectedLexeme {
     Value,
 }
 
+enum ListExpectedLexeme {
+    ElementOrClose,
+    Element,
+    SeparatorOrClose,
+}
+
 pub(crate) enum LopexpExpectedLexeme {
     LogicalOperator,
     ExpressionOrCondition,
@@ -203,6 +231,11 @@ pub(crate) enum FilterErrorCode {
     OpeningExpected,
     ClosingExpected,
     InvalidEscapeSequence,
+    // list of values
+    ListExpected,
+    UnexpectedList,
+    UnclosedList,
+    InvalidListElement,
 }
 
 #[derive(Debug)]
@@ -260,6 +293,18 @@ impl FilterError {
             FilterErrorCode::InvalidEscapeSequence => {
                 format!("Invalid escape sequence in string literal at position {}", self.char_position)
             }
+            FilterErrorCode::ListExpected => {
+                format!("A list of values in brackets was expected at position {}", self.char_position)
+            }
+            FilterErrorCode::UnexpectedList => {
+                format!("A list is not allowed after this operator at position {}", self.char_position)
+            }
+            FilterErrorCode::UnclosedList => {
+                format!("Missing closing bracket at position {}", self.char_position)
+            }
+            FilterErrorCode::InvalidListElement => {
+                format!("Invalid element in the list at position {}", self.char_position)
+            }
         }
     }
 }
@@ -279,7 +324,16 @@ const FOP_LTE_2: &str = "=<";
 const FOP_GT: &str = ">";
 const FOP_LT: &str = "<";
 const FOP_LIKE: &str = "LIKE";
-const LIST_OF_FOP: &[&str] = &[FOP_EQ, FOP_NEQ, FOP_GTE_1, FOP_GTE_2, FOP_LTE_1, FOP_LTE_2, FOP_GT, FOP_LT, FOP_LIKE];
+const FOP_ANY: &str = "ANY";
+const FOP_ALL: &str = "ALL";
+const FOP_NONE: &str = "NONE";
+const FOP_IS: &str = "IS";
+const LIST_OF_FOP: &[&str] = &[
+    FOP_EQ, FOP_NEQ, FOP_GTE_1, FOP_GTE_2, FOP_LTE_1, FOP_LTE_2, FOP_GT, FOP_LT, FOP_LIKE, FOP_ANY, FOP_ALL, FOP_NONE,
+    FOP_IS,
+];
+/// Operators that only accept a list of values
+const LIST_OF_SET_FOP: &[&str] = &[FOP_ANY, FOP_ALL, FOP_NONE, FOP_IS];
 
 #[macro_export]
 macro_rules! parser_log {
@@ -342,10 +396,15 @@ pub(crate) fn lex3_with_offset(input: &str, offset: usize) -> Result<Vec<Token>,
 // ( + "( attribut1 >= 10 AND attribut2 == \"bonjour\") OR (attribut3 LIKE \"den%\" )" + )
 // EXP ::= '(' ( EXP | COND ) ( LOP EXP | COND )* ')'
 // LOP ::= 'AND' | 'OR'
-// COND ::= ATTR FOP VALUE
+// COND ::= ATTR FOP VALUE | ATTR SETOP LIST
 // VALUE ::= VALTXT | VALNUM | VALBOOL
 // ATTR ::= ( lettre | chiffre )*
 // FOP ::= '>=' | '>' | '<' | '<=' | '==' | 'LIKE'
+// SETOP ::= 'ANY' | 'ALL' | 'NONE' | 'IS'
+// LIST ::= '[' ( ELT ( ',' ELT )* )? ']'
+// ELT ::= BARE | QUOTED
+// BARE ::= ( lettre | chiffre | '_' | '-' | '%' )+
+// QUOTED ::= '"' ( unicode_char )* '"'
 // VALTXT ::= '"' ( unicode_char )* '"'
 // VALNUM ::= ( chiffre )+ ( '.' ( chiffre )+ )?
 // VALBOOL ::= 'TRUE' | 'FALSE'
@@ -462,7 +521,7 @@ fn exp_lexer_index(
     Ok(tokens)
 }
 
-/// Read a condition which is "COND ::= ATTR FOP VALUE"
+/// Read a condition which is "COND ::= ATTR FOP VALUE | ATTR SETOP LIST"
 fn condition_lexer_index(
     index: &RefCell<usize>,
     input_chars: &Vec<char>,
@@ -494,6 +553,8 @@ fn condition_lexer_index(
                     ;
                     depth
                 );
+                check_no_list_expected(&expected_lexeme, &fop, &tokens, *index.borrow() + offset)?;
+
                 if depth > 0 {
                     // if depth is 0, it's not an error to run out of chars
                     return Err(FilterError {
@@ -575,6 +636,7 @@ fn condition_lexer_index(
                         error_code: FilterErrorCode::UnclosedQuote,
                     });
                 }
+                check_no_list_expected(&expected_lexeme, &fop, &tokens, *index.borrow() + offset)?;
                 append_value(&mut value, &mut pattern_parts, was_string, &mut tokens, *index.borrow(), offset)?;
                 *index.borrow_mut() -= 1;
                 break;
@@ -634,18 +696,7 @@ fn condition_lexer_index(
                                     break;
                                 }
                                 '#' => {
-                                    *index.borrow_mut() += 1;
-                                    match read_char_at_index(&index, &input_chars, depth) {
-                                        Some('"') => lit_buf.push('"'),
-                                        Some('%') => lit_buf.push('%'),
-                                        Some('#') => lit_buf.push('#'),
-                                        _ => {
-                                            return Err(FilterError {
-                                                char_position: *index.borrow() - 1 + offset,
-                                                error_code: FilterErrorCode::InvalidEscapeSequence,
-                                            });
-                                        }
-                                    }
+                                    lit_buf.push(read_escaped_char(&index, &input_chars, offset, depth)?);
                                 }
                                 '%' => {
                                     // bare `%` is legal only as a LIKE wildcard
@@ -654,11 +705,7 @@ fn condition_lexer_index(
                                         Some(Token::Operator(pt)) if pt.token == ComparisonOperator::LIKE
                                     );
                                     if is_like {
-                                        flush_lit_buf(&mut lit_buf, &mut pattern_parts);
-                                        // collapse consecutive AnySequence into one
-                                        if !matches!(pattern_parts.last(), Some(PatternPart::AnySequence)) {
-                                            pattern_parts.push(PatternPart::AnySequence);
-                                        }
+                                        push_wildcard(&mut lit_buf, &mut pattern_parts);
                                     } else {
                                         return Err(FilterError {
                                             char_position: *index.borrow() + offset,
@@ -668,6 +715,20 @@ fn condition_lexer_index(
                                 }
                                 other => lit_buf.push(other),
                             }
+                        } else if c == '[' && value.is_empty() {
+                            if !is_after_set_operator(&tokens) {
+                                return Err(FilterError {
+                                    char_position: *index.borrow() + offset,
+                                    error_code: FilterErrorCode::UnexpectedList,
+                                });
+                            }
+                            tokens.push(list_lexer_index(&index, &input_chars, offset, depth)?);
+                            break; // The index is on the closing bracket, the condition is finished
+                        } else if is_after_set_operator(&tokens) {
+                            return Err(FilterError {
+                                char_position: *index.borrow() + offset,
+                                error_code: FilterErrorCode::ListExpected,
+                            });
                         } else if c == '"' {
                             text_mode = true;
                             was_string = true;
@@ -687,6 +748,106 @@ fn condition_lexer_index(
         depth
     );
     Ok(tokens)
+}
+
+/// Read a list which is "LIST ::= '[' ( ELT ( ',' ELT )* )? ']'"
+///
+/// The index must be on the opening bracket. At the end, it is on the closing one.
+fn list_lexer_index(
+    index: &RefCell<usize>,
+    input_chars: &Vec<char>,
+    offset: usize,
+    depth: u32,
+) -> Result<Token, FilterError> {
+    let opening_position = *index.borrow() + offset;
+    let mut elements: Vec<Vec<PatternPart>> = vec![];
+    let mut expected_lexeme = ListExpectedLexeme::ElementOrClose;
+
+    loop {
+        *index.borrow_mut() += 1;
+        let char_position = *index.borrow() + offset;
+
+        let Some(c) = read_char_at_index(index, input_chars, depth) else {
+            return Err(FilterError { char_position, error_code: FilterErrorCode::UnclosedList });
+        };
+
+        match (c, &expected_lexeme) {
+            (' ', _) => {}
+            (')', _) => {
+                return Err(FilterError { char_position, error_code: FilterErrorCode::UnclosedList });
+            }
+            (']', ListExpectedLexeme::ElementOrClose | ListExpectedLexeme::SeparatorOrClose) => {
+                parser_log!("LIST elements: {:?}", &elements; depth);
+                return Ok(Token::ValueList(PositionalToken::new(elements, opening_position)));
+            }
+            (',', ListExpectedLexeme::SeparatorOrClose) => {
+                expected_lexeme = ListExpectedLexeme::Element;
+            }
+            ('"', ListExpectedLexeme::ElementOrClose | ListExpectedLexeme::Element) => {
+                elements.push(read_quoted_element(index, input_chars, offset, depth)?);
+                expected_lexeme = ListExpectedLexeme::SeparatorOrClose;
+            }
+            (c, ListExpectedLexeme::ElementOrClose | ListExpectedLexeme::Element) if is_valid_char_bare_element(c) => {
+                elements.push(read_bare_element(index, input_chars));
+                expected_lexeme = ListExpectedLexeme::SeparatorOrClose;
+            }
+            (_, _) => {
+                return Err(FilterError { char_position, error_code: FilterErrorCode::InvalidListElement });
+            }
+        }
+    }
+}
+
+/// Read a list element without quotes. At the end, the index is on its last char.
+fn read_bare_element(index: &RefCell<usize>, input_chars: &Vec<char>) -> Vec<PatternPart> {
+    let start = *index.borrow();
+    let mut lit_buf = String::new();
+    let mut parts: Vec<PatternPart> = vec![];
+
+    let chars = input_chars[start..].iter().take_while(|c| is_valid_char_bare_element(**c));
+    let mut nb_chars = 0;
+    for c in chars {
+        match c {
+            '%' => push_wildcard(&mut lit_buf, &mut parts),
+            other => lit_buf.push(*other),
+        }
+        nb_chars += 1;
+    }
+    flush_lit_buf(&mut lit_buf, &mut parts);
+
+    *index.borrow_mut() = start + nb_chars - 1;
+    parts
+}
+
+/// Read a list element between quotes. The index goes from the opening quote to the closing one.
+fn read_quoted_element(
+    index: &RefCell<usize>,
+    input_chars: &Vec<char>,
+    offset: usize,
+    depth: u32,
+) -> Result<Vec<PatternPart>, FilterError> {
+    let opening_position = *index.borrow() + offset;
+    let mut lit_buf = String::new();
+    let mut parts: Vec<PatternPart> = vec![];
+
+    loop {
+        *index.borrow_mut() += 1;
+        match read_char_at_index(index, input_chars, depth) {
+            None => {
+                return Err(FilterError {
+                    char_position: opening_position,
+                    error_code: FilterErrorCode::UnclosedQuote,
+                });
+            }
+            Some('"') => {
+                flush_lit_buf(&mut lit_buf, &mut parts);
+                return Ok(parts);
+            }
+            Some('#') => lit_buf.push(read_escaped_char(index, input_chars, offset, depth)?),
+            Some('%') => push_wildcard(&mut lit_buf, &mut parts),
+            Some(other) => lit_buf.push(other),
+        }
+    }
 }
 
 /// Read a lopexp which is "LOP EXP|COND"
@@ -846,6 +1007,51 @@ fn is_valid_char_attribute(c: char) -> bool {
     }
 }
 
+/// Chars allowed in a list element without quotes
+fn is_valid_char_bare_element(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '%')
+}
+
+/// Test if the last token is one of the operators that only accept a list
+fn is_after_set_operator(tokens: &[Token]) -> bool {
+    matches!(tokens.last(), Some(Token::Operator(pt)) if matches!(pt.token, ANY | ALL | NONE | IS))
+}
+
+/// Return an error if the condition stops after a set operator, without its list
+fn check_no_list_expected(
+    expected_lexeme: &ConditionExpectedLexeme,
+    fop: &str,
+    tokens: &[Token],
+    char_position: usize,
+) -> Result<(), FilterError> {
+    let is_list_expected = match expected_lexeme {
+        ConditionExpectedLexeme::Attribute => false,
+        ConditionExpectedLexeme::FilterOperator => LIST_OF_SET_FOP.contains(&fop),
+        ConditionExpectedLexeme::Value => is_after_set_operator(tokens),
+    };
+    if is_list_expected {
+        return Err(FilterError { char_position, error_code: FilterErrorCode::ListExpected });
+    }
+    Ok(())
+}
+
+/// Read the char escaped by a `#`. The index goes from the `#` to the escaped char.
+fn read_escaped_char(
+    index: &RefCell<usize>,
+    input_chars: &Vec<char>,
+    offset: usize,
+    depth: u32,
+) -> Result<char, FilterError> {
+    *index.borrow_mut() += 1;
+    match read_char_at_index(index, input_chars, depth) {
+        Some(c @ ('"' | '%' | '#')) => Ok(c),
+        _ => Err(FilterError {
+            char_position: *index.borrow() - 1 + offset,
+            error_code: FilterErrorCode::InvalidEscapeSequence,
+        }),
+    }
+}
+
 fn read_char_at_index(index: &RefCell<usize>, input_chars: &Vec<char>, depth: u32) -> Option<char> {
     match input_chars.get(*index.borrow()) {
         None => {
@@ -876,6 +1082,10 @@ fn create_fop(fop: &str, index: usize, offset: usize) -> Result<Token, FilterErr
             FOP_LT => Ok(Token::Operator(PositionalToken::new(LT, char_pos + offset))),
             FOP_LTE_1 | FOP_LTE_2 => Ok(Token::Operator(PositionalToken::new(LTE, char_pos + offset))),
             FOP_LIKE => Ok(Token::Operator(PositionalToken::new(LIKE, char_pos + offset))),
+            FOP_ANY => Ok(Token::Operator(PositionalToken::new(ANY, char_pos + offset))),
+            FOP_ALL => Ok(Token::Operator(PositionalToken::new(ALL, char_pos + offset))),
+            FOP_NONE => Ok(Token::Operator(PositionalToken::new(NONE, char_pos + offset))),
+            FOP_IS => Ok(Token::Operator(PositionalToken::new(IS, char_pos + offset))),
             _ => Err(FilterError {
                 char_position: char_pos + offset,
                 error_code: FilterErrorCode::UnknownFilterOperator,
@@ -925,6 +1135,14 @@ fn append_attribute(
 fn flush_lit_buf(lit_buf: &mut String, pattern_parts: &mut Vec<PatternPart>) {
     if !lit_buf.is_empty() {
         pattern_parts.push(PatternPart::Literal(std::mem::take(lit_buf)));
+    }
+}
+
+/// Close the literal in progress and add a wildcard. Consecutive wildcards count as one.
+fn push_wildcard(lit_buf: &mut String, pattern_parts: &mut Vec<PatternPart>) {
+    flush_lit_buf(lit_buf, pattern_parts);
+    if !matches!(pattern_parts.last(), Some(PatternPart::AnySequence)) {
+        pattern_parts.push(PatternPart::AnySequence);
     }
 }
 

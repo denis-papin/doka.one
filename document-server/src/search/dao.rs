@@ -364,6 +364,7 @@ fn enum_tag_value_from_cell(tag_type: &TagType, cell: Option<&CellValue>) -> Enu
                 .map(date_time_to_iso);
             EnumTagValue::DateTime(opt_iso_dt_str)
         }
+        TagType::Multi => EnumTagValue::Multi(cell.and_then(CellValue::inner_value_text_array)),
     }
 }
 

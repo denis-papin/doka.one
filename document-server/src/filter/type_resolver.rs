@@ -4,7 +4,8 @@ use commons_pg::sql_transaction::iso_to_naivedate;
 use dkdto::web_types::TagType;
 
 use crate::engine::generator::TagDefinition;
-use crate::filter::filter_ast::{FilterCondition, FilterExpressionAST, FilterValue};
+use crate::filter::filter_ast::{ComparisonOperator, FilterCondition, FilterExpressionAST, FilterValue, ResolvedElement};
+use crate::filter::filter_lexer::{pattern_to_text, PatternPart};
 
 /// F0005 — bundle of a typed (resolved) filter AST and the tag definitions
 /// it was resolved against. Carrying `definitions` makes the SQL stage's
@@ -20,6 +21,10 @@ pub(crate) struct ResolvedFilter {
 pub(crate) enum FilterResolutionError {
     InvalidDateLiteral { tag: String, value: String },
     IncompatibleValueShape { tag: String, tag_type: TagType, got: &'static str },
+    /// F0007 — the operator `IS` compares exact sets
+    WildcardNotAllowed { tag: String, value: String },
+    /// F0007 — a list element without wildcard must be in the vocabulary of the tag
+    UnknownPredefValue { tag: String, value: String },
 }
 
 /// Walk an AST and collect every attribute name referenced by any
@@ -46,7 +51,8 @@ fn walk(ast: &FilterExpressionAST, out: &mut HashSet<String>) {
 
 /// Rewrite every `Condition` whose attribute resolves to `TagType::Date`:
 /// parse its `ValueString` via `iso_to_naivedate` and replace it with a
-/// `FilterValue::ValueDate(NaiveDate)`. Other variants pass through.
+/// `FilterValue::ValueDate(NaiveDate)`. The `ValueList` of a `TagType::Multi`
+/// becomes a `ValueSet`. Other variants pass through.
 pub(crate) fn resolve_filter_value_types(
     ast: FilterExpressionAST,
     definitions: Vec<TagDefinition>,
@@ -87,6 +93,10 @@ fn rewrite_condition(
         return Ok(fc);
     };
 
+    if def.tag_type == TagType::Multi {
+        return resolve_list(fc, def.predef_values.as_deref().unwrap_or_default());
+    }
+
     if def.tag_type != TagType::Date {
         return Ok(fc);
     }
@@ -110,6 +120,64 @@ fn rewrite_condition(
     }
 }
 
+/// F0007 — replace the list of a multi tag by the values of the vocabulary that each element stands for.
+/// A value that is not a list passes through: `verify_filter_conditions` reports the wrong operator.
+fn resolve_list(fc: FilterCondition, vocabulary: &[String]) -> Result<FilterCondition, FilterResolutionError> {
+    let FilterValue::ValueList(elements) = &fc.value else {
+        return Ok(fc);
+    };
+
+    let mut resolved = Vec::with_capacity(elements.len());
+    for source in elements {
+        let has_wildcard = source.contains(&PatternPart::AnySequence);
+        if has_wildcard && fc.operator == ComparisonOperator::IS {
+            return Err(FilterResolutionError::WildcardNotAllowed {
+                tag: fc.attribute.clone(),
+                value: pattern_to_text(source),
+            });
+        }
+
+        let values: Vec<String> = vocabulary.iter().filter(|v| matches_pattern(source, v)).cloned().collect();
+        if !has_wildcard && values.is_empty() {
+            return Err(FilterResolutionError::UnknownPredefValue {
+                tag: fc.attribute.clone(),
+                value: pattern_to_text(source),
+            });
+        }
+        resolved.push(ResolvedElement { source: source.clone(), values });
+    }
+
+    Ok(FilterCondition { value: FilterValue::ValueSet(resolved), ..fc })
+}
+
+/// Test if the pattern covers the whole value. Only the wildcard is special, everything else must be equal.
+///
+/// A literal after a wildcard is searched at its first position: there is no backtracking, so the
+/// cost stays low whatever the number of wildcards.
+fn matches_pattern(parts: &[PatternPart], value: &str) -> bool {
+    let mut rest = value;
+    let mut after_wildcard = false;
+
+    for (i, part) in parts.iter().enumerate() {
+        match part {
+            PatternPart::AnySequence => after_wildcard = true,
+            PatternPart::Literal(literal) if !after_wildcard => match rest.strip_prefix(literal.as_str()) {
+                Some(r) => rest = r,
+                None => return false,
+            },
+            PatternPart::Literal(literal) if i == parts.len() - 1 => return rest.ends_with(literal.as_str()),
+            PatternPart::Literal(literal) => match rest.find(literal.as_str()) {
+                Some(position) => {
+                    rest = &rest[position + literal.len()..];
+                    after_wildcard = false;
+                }
+                None => return false,
+            },
+        }
+    }
+    after_wildcard || rest.is_empty()
+}
+
 fn filter_value_kind(v: &FilterValue) -> &'static str {
     match v {
         FilterValue::ValueInt(_) => "ValueInt",
@@ -117,6 +185,8 @@ fn filter_value_kind(v: &FilterValue) -> &'static str {
         FilterValue::ValuePattern(_) => "ValuePattern",
         FilterValue::ValueBool(_) => "ValueBool",
         FilterValue::ValueDate(_) => "ValueDate",
+        FilterValue::ValueList(_) => "ValueList",
+        FilterValue::ValueSet(_) => "ValueSet",
     }
 }
 
@@ -180,7 +250,7 @@ mod tests {
         );
 
         let definitions =
-            vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date }];
+            vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date, predef_values: None }];
 
         let resolved = resolve_filter_value_types(ast, definitions).expect("must resolve");
 
@@ -205,7 +275,7 @@ mod tests {
                 FilterValue::ValueString(bad.to_string()),
             );
             let definitions =
-                vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date }];
+                vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date, predef_values: None }];
 
             match resolve_filter_value_types(ast, definitions) {
                 Err(FilterResolutionError::InvalidDateLiteral { tag, value }) => {
@@ -222,7 +292,7 @@ mod tests {
     fn ut_f0005_004_wrong_value_shape_on_date() {
         let ast = *cond("birthdate", ComparisonOperator::EQ, FilterValue::ValueInt(2025));
         let definitions =
-            vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date }];
+            vec![TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date, predef_values: None }];
 
         match resolve_filter_value_types(ast, definitions) {
             Err(FilterResolutionError::IncompatibleValueShape { tag, tag_type, got }) => {
@@ -245,8 +315,8 @@ mod tests {
             ],
         };
         let definitions = vec![
-            TagDefinition { tag_names: "name".to_string(), tag_type: TagType::Text },
-            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int },
+            TagDefinition { tag_names: "name".to_string(), tag_type: TagType::Text, predef_values: None },
+            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int, predef_values: None },
         ];
 
         let resolved = resolve_filter_value_types(ast, definitions).expect("must resolve");
@@ -277,9 +347,9 @@ mod tests {
     #[test]
     fn ut_f0005_006_definitions_preserved_in_order() {
         let definitions = vec![
-            TagDefinition { tag_names: "name".to_string(), tag_type: TagType::Text },
-            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int },
-            TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date },
+            TagDefinition { tag_names: "name".to_string(), tag_type: TagType::Text, predef_values: None },
+            TagDefinition { tag_names: "age".to_string(), tag_type: TagType::Int, predef_values: None },
+            TagDefinition { tag_names: "birthdate".to_string(), tag_type: TagType::Date, predef_values: None },
         ];
 
         let ast = *cond("name", ComparisonOperator::EQ, FilterValue::ValueString("bob".to_string()));
@@ -291,5 +361,146 @@ mod tests {
 
         let types: Vec<TagType> = resolved.definitions.iter().map(|d| d.tag_type).collect();
         assert_eq!(vec![TagType::Text, TagType::Int, TagType::Date], types);
+    }
+
+    // === UT-F0007 : check and expansion of a list ===
+
+    use crate::filter::analyse_expression;
+
+    fn vocabularies() -> Vec<TagDefinition> {
+        let multi = |name: &str, values: &[&str]| TagDefinition {
+            tag_names: name.to_string(),
+            tag_type: TagType::Multi,
+            predef_values: Some(values.iter().map(|v| v.to_string()).collect()),
+        };
+        vec![
+            multi("color", &["BLUE", "GOLD", "GREEN", "RED", "YELLOW"]),
+            multi("label", &["50 euros", "50%", "IN_PROGRESS", "INSTALLED", "dit \"or\"", "l'élite", "rouge, vif"]),
+        ]
+    }
+
+    fn resolve(input: &str) -> Result<FilterValue, FilterResolutionError> {
+        let ast = analyse_expression(input).unwrap_or_else(|e| panic!("`{}`: {}", input, e.human_error_message()));
+        match resolve_filter_value_types(*ast, vocabularies())?.ast {
+            FilterExpressionAST::Condition(fc) => Ok(fc.value),
+            other => panic!("Expected a condition, got {:?}", other),
+        }
+    }
+
+    fn assert_values(input: &str, expected: &[&[&str]]) {
+        match resolve(input) {
+            Ok(FilterValue::ValueSet(elements)) => {
+                let values: Vec<Vec<String>> = elements.into_iter().map(|e| e.values).collect();
+                assert_eq!(expected, values.as_slice(), "input `{}`", input);
+            }
+            other => panic!("Expected a set for `{}`, got {:?}", input, other),
+        }
+    }
+
+    fn assert_unknown_value(input: &str, expected_value: &str) {
+        match resolve(input) {
+            Err(FilterResolutionError::UnknownPredefValue { tag, value }) => {
+                assert_eq!(("color", expected_value), (tag.as_str(), value.as_str()));
+            }
+            other => panic!("Expected UnknownPredefValue for `{}`, got {:?}", input, other),
+        }
+    }
+
+    #[test]
+    fn ut_f0007_040_one_entry_per_element() {
+        assert_values("(color ANY [G%, RED])", &[&["GOLD", "GREEN"], &["RED"]]);
+    }
+
+    #[test]
+    fn ut_f0007_041_wildcard_alone() {
+        assert_values("(color ANY [%])", &[&["BLUE", "GOLD", "GREEN", "RED", "YELLOW"]]);
+    }
+
+    #[test]
+    fn ut_f0007_042_suffix() {
+        assert_values("(color ANY [%N])", &[&["GREEN"]]);
+    }
+
+    #[test]
+    fn ut_f0007_043_both_sides() {
+        assert_values("(color ANY [%L%])", &[&["BLUE", "GOLD", "YELLOW"]]);
+    }
+
+    #[test]
+    fn ut_f0007_044_middle() {
+        assert_values("(color ANY [G%N])", &[&["GREEN"]]);
+    }
+
+    #[test]
+    fn ut_f0007_045_zero_character() {
+        assert_values("(color ANY [RED%])", &[&["RED"]]);
+    }
+
+    #[test]
+    fn ut_f0007_046_empty_expansion() {
+        assert_values("(color ANY [Z%])", &[&[]]);
+    }
+
+    #[test]
+    fn ut_f0007_047_empty_list() {
+        assert_values("(color ANY [])", &[]);
+    }
+
+    #[test]
+    fn ut_f0007_048_underscore_is_ordinary() {
+        assert_values("(label ANY [IN_%])", &[&["IN_PROGRESS"]]);
+    }
+
+    #[test]
+    fn ut_f0007_049_letter_case_counts() {
+        assert_values("(color ANY [g%])", &[&[]]);
+    }
+
+    #[test]
+    fn ut_f0007_050_quoted_wildcard() {
+        assert_values(r#"(label ANY ["50%"])"#, &[&["50 euros", "50%"]]);
+    }
+
+    #[test]
+    fn ut_f0007_051_is_accepts_a_literal_percent() {
+        assert_values(r#"(label IS ["50#%"])"#, &[&["50%"]]);
+    }
+
+    #[test]
+    fn ut_f0007_052_unknown_literal() {
+        assert_unknown_value("(color ANY [PURPLE])", "PURPLE");
+    }
+
+    #[test]
+    fn ut_f0007_053_is_checks_its_literals() {
+        assert_unknown_value("(color IS [PURPLE])", "PURPLE");
+    }
+
+    #[test]
+    fn ut_f0007_054_literal_letter_case() {
+        assert_unknown_value("(color ANY [red])", "red");
+    }
+
+    #[test]
+    fn ut_f0007_055_spaces_between_quotes_count() {
+        assert_unknown_value(r#"(color ANY [" RED "])"#, " RED ");
+    }
+
+    #[test]
+    fn ut_f0007_056_is_refuses_wildcards() {
+        match resolve("(color IS [G%])") {
+            Err(FilterResolutionError::WildcardNotAllowed { tag, value }) => {
+                assert_eq!(("color", "G%"), (tag.as_str(), value.as_str()));
+            }
+            other => panic!("Expected WildcardNotAllowed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn ut_f0007_057_a_value_that_is_not_a_list_passes_through() {
+        match resolve(r#"(color == "RED")"#) {
+            Ok(FilterValue::ValueString(s)) => assert_eq!("RED", s),
+            other => panic!("Expected the unchanged string, got {:?}", other),
+        }
     }
 }
