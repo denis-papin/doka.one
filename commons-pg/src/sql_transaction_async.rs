@@ -60,25 +60,35 @@ pub(crate) fn parse_query_async<'a>(
     (new_sql_string, v_params)
 }
 
+/// Connections kept open when the server is idle, unless the pool is smaller
+const MIN_CONNECTIONS: u32 = 7;
+
+/// The address of the database, without the user and the password: a log must not show them
+fn database_address(connect_string: &str) -> &str {
+    // The password may contain a "@", the address cannot
+    connect_string.rsplit_once('@').map(|(_, address)| address).unwrap_or("unknown")
+}
+
+fn pool_options(pool_size: u32) -> PgPoolOptions {
+    let max_connections = pool_size.max(1);
+    PgPoolOptions::new()
+        .min_connections(MIN_CONNECTIONS.min(max_connections)) // Taille minimale du pool
+        .max_connections(max_connections) // Taille maximale du pool
+        .idle_timeout(Some(Duration::from_secs(300))) // Timeout d'inactivité des connexions
+        .max_lifetime(Some(Duration::from_secs(3600 * 6))) // Durée de vie maximale d'une connexion
+}
+
 pub struct SQLPoolAsync {
     pool: Pool<Postgres>,
 }
 
 impl SQLPoolAsync {
-    pub async fn new(connect_string: &str, _pool_size: u32) -> anyhow::Result<Self> {
+    pub async fn new(connect_string: &str, pool_size: u32) -> anyhow::Result<Self> {
         // connect_string :  "postgres://doka:doka@localhost:5432/ad_test_03";
 
-        log_info!("********** Creating SQL pool with connect string [{}]", connect_string);
+        log_info!("🚀 Creating the SQL pool, database=[{}], size=[{}]", database_address(connect_string), pool_size);
 
-        // Configure le pool de connexions
-        // TODO use the pool_size parameter
-        let pool = PgPoolOptions::new()
-            .min_connections(7) // Taille minimale du pool
-            .max_connections(50) // Taille maximale du pool
-            .idle_timeout(Some(Duration::from_secs(300))) // Timeout d'inactivité des connexions
-            .max_lifetime(Some(Duration::from_secs(3600 * 6))) // Durée de vie maximale d'une connexion
-            .connect(connect_string)
-            .await?;
+        let pool = pool_options(pool_size).connect(connect_string).await?;
 
         Ok(Self { pool })
     }
@@ -96,16 +106,9 @@ pub struct SQLConnectionAsync {
 
 impl SQLConnectionAsync {
     pub async fn new(connect_string: &str) -> anyhow::Result<Self> {
-        log_info!("********** OTHER Creating SQL pool with connect string [{}]", connect_string);
+        log_info!("🚀 Creating a SQL connection, database=[{}]", database_address(connect_string));
 
-        // Configure le pool de connexions
-        let pool = PgPoolOptions::new()
-            .min_connections(7) // Taille minimale du pool
-            .max_connections(50) // Taille maximale du pool
-            .idle_timeout(Some(Duration::from_secs(300))) // Timeout d'inactivité des connexions
-            .max_lifetime(Some(Duration::from_secs(3600 * 6))) // Durée de vie maximale d'une connexion
-            .connect(connect_string)
-            .await?;
+        let pool = pool_options(1).connect(connect_string).await?;
         let cnx = pool.acquire().await?;
         Ok(Self { client: cnx })
     }
@@ -884,5 +887,25 @@ mod tests {
         println!("Toutes les tâches sont terminées.");
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn ut_f0009_log_shows_neither_user_nor_password() {
+        assert_eq!("localhost:5433/ad_wsl", database_address("postgres://doka:secret@localhost:5433/ad_wsl"));
+        assert_eq!("localhost:5433/ad_wsl", database_address("postgres://doka:se@cr:et@localhost:5433/ad_wsl"));
+        assert_eq!("unknown", database_address("host=pg user=doka password=secret"));
+    }
+
+    #[test]
+    fn ut_f0009_pool_follows_the_configuration() {
+        for (pool_size, min, max) in [(5, 5, 5), (10, 7, 10), (50, 7, 50), (0, 1, 1)] {
+            let options = pool_options(pool_size);
+            assert_eq!((min, max), (options.get_min_connections(), options.get_max_connections()));
+        }
     }
 }

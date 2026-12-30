@@ -9,8 +9,3 @@ root:
   level: info
   appenders:
     - console
-
-loggers:
-  # At the info level, it writes the connection string, database password included
-  commons_pg::sql_transaction_async:
-    level: warn

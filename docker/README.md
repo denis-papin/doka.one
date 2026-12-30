@@ -43,7 +43,7 @@ Pass `PG_CONTAINER` on every run. `PG_PORT` counts only on the first one, when
 
 - In PostgreSQL: the role `doka` and the databases `ad_wsl`, `cs_wsl` and `fs_wsl`. The
   role is not a superuser and is limited to 70 connections, because the server also holds
-  other projects.
+  other projects. Each doka server opens at most 5 (`DB_POOL_SIZE`), so 25 in total.
 - In `docker/instance/`: the configuration, the database password and the key that
   protects the customer keys. Git ignores this folder.
 
@@ -53,4 +53,3 @@ Pass `PG_CONTAINER` on every run. `PG_PORT` counts only on the first one, when
 
 - The accent rules are those of PostgreSQL, not `unaccent_default.rules`. Only the letters
   `ĸ` and `ŉ` are handled differently.
-- The connection log is off, because it contains the database password.
