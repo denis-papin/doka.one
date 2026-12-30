@@ -26,11 +26,16 @@ echo "🚀 1/4 Build the servers"
 # Dev profile: it is already optimized (opt-level 2 in Cargo.toml) and compiles faster
 (cd "$ROOT" && cargo build $(printf -- '-p %s ' $SERVERS doka-cli))
 
-echo "🚀 2/4 Build the image doka-one:local"
+# The version of Cargo.toml names the image. compose.yaml reads it in .env
+VERSION="$(cd "$ROOT" && cargo pkgid -p doka-cli)"
+VERSION="${VERSION##*[@#]}"
+
+echo "🚀 2/4 Build the image doka-one:$VERSION"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 for b in $SERVERS doka-cli; do install -m 755 "$CARGO_TARGET_DIR/debug/$b" "$STAGE/$b"; done
-docker build -q -t doka-one:local -f "$HERE/Dockerfile" "$STAGE"
+docker build -q -t "doka-one:$VERSION" -f "$HERE/Dockerfile" "$STAGE"
+echo "DOKA_VERSION=$VERSION" > "$HERE/.env"
 
 echo "🚀 3/4 Prepare the databases in $PG_CONTAINER"
 if [ "$(pg -d postgres -At -c "select 1 from pg_roles where rolname = 'doka'")" != 1 ]; then

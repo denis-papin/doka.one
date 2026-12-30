@@ -94,7 +94,7 @@ pub struct CORS;
 async fn main() {
     const PROGRAM_NAME: &str = "File Server";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "file-server";
     const VAR_NAME: &str = "DOKA_ENV";

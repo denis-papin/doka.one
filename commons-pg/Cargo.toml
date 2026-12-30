@@ -1,6 +1,6 @@
 [package]
 name = "commons-pg"
-version = "0.3.0"
+version.workspace = true
 authors = ["denis <denis.1>"]
 edition = "2024"
 

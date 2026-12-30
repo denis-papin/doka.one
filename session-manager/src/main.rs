@@ -52,7 +52,7 @@ async fn open_session(
 async fn main() {
     const PROGRAM_NAME: &str = "Session Manager";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "session-manager";
     const VAR_NAME: &str = "DOKA_ENV";

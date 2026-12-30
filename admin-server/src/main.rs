@@ -106,7 +106,7 @@ pub async fn delete_integration_tests_customer(
 async fn main() {
     const PROGRAM_NAME: &str = "Admin Server";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "admin-server";
     const VAR_NAME: &str = "DOKA_ENV";

@@ -58,7 +58,7 @@ async fn add_key(security_token: SecurityToken, customer: Json<AddKeyRequest>) -
 async fn main() {
     const PROGRAM_NAME: &str = "Key Manager";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "key-manager";
     const VAR_NAME: &str = "DOKA_ENV";
