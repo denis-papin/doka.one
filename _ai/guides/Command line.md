@@ -10,8 +10,11 @@ You can use the command line in direct mode or interactive mode.
 
 ```bash
 dk token generate
-        -c  --cek  c:\install\doka.one\config\cek.key
+        [-c  --cek  /path/of/a/file/with/the/key]
 ```
+
+Without `-c`, the key is the secret `DOKA_CEK` of the secrets file: `~/.doka-secrets`, or the
+file given by `DOKA_SECRETS_FILE`.
 
 Security token : {"expiry_date": "2022-12-05T12:00:00Z"}  
 49 minutes left....  

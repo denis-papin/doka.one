@@ -97,10 +97,10 @@ fn dispatch(params: &Params, commands: &[Command]) -> u16 {
             SUCCESS
         }
         ("token", "generate") => {
-            let Ok(cek_file) = extract_mandatory_option(&params.options, "-c").map_err(eprint_fwd!("Error")) else {
+            let Ok(cek_file) = extract_option(&params.options, "-c").map_err(eprint_fwd!("Error")) else {
                 return PARAMETER_ERROR;
             };
-            let err = token_generate(&cek_file);
+            let err = token_generate(cek_file.as_deref());
             success_or_err(err, GENERATE_TOKEN_FAILED)
         }
         ("customer", "create") => {

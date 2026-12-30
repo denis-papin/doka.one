@@ -14,9 +14,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common_config::conf_reader::{read_config, read_env};
 use common_config::properties::{get_prop_value, set_prop_values};
-use common_config::property_name::{COMMON_EDIBLE_KEY_PROPERTY, LOG_CONFIG_FILE_PROPERTY};
+use common_config::property_name::LOG_CONFIG_FILE_PROPERTY;
 use commons_error::{log_info, log_warn};
-use commons_services::read_cek_and_store;
+use commons_services::check_cek;
 use commons_services::token_lib::SessionToken;
 use commons_services::x_request_id::XRequestID;
 use dkdto::cbor_type::CborBytes;
@@ -330,14 +330,10 @@ async fn main() {
         Ok(_) => {}
     }
 
-    // Read the CEK
-    log_info!("😎 Read Common Edible Key");
-    read_cek_and_store();
+    // The CEK is the `cek` property, resolved by read_config
+    check_cek();
 
-    let Ok(cek) = get_prop_value(COMMON_EDIBLE_KEY_PROPERTY) else {
-        panic!("💣 Cannot read the cek properties");
-    };
-    log_info!("😎 The CEK was correctly read : [{}]", format!("{}...", &cek[0..5]));
+    log_info!("😎 The CEK was correctly read");
 
     log_info!("🚀 Start {} on port {}", PROGRAM_NAME, port);
 

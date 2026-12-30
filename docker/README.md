@@ -48,10 +48,26 @@ Pass `PG_CONTAINER` on every run. `PG_PORT` counts only on the first one, when
 - In PostgreSQL: the role `doka` and the databases `ad_wsl`, `cs_wsl` and `fs_wsl`. The
   role is not a superuser and is limited to 70 connections, because the server also holds
   other projects. Each doka server opens at most 5 (`DB_POOL_SIZE`), so 25 in total.
-- In `docker/instance/`: the configuration, the database password and the key that
-  protects the customer keys. Git ignores this folder.
+- In `docker/instance/`: the configuration `doka-config.json`, without any secret, and the
+  file `doka-secrets`. Git ignores this folder.
 
-**Back up `docker/instance/`.** Without its `cek.key`, the encrypted data cannot be read.
+`doka-secrets` holds the database password and the key that protects the customer keys. Only
+its owner can read it. The configuration refers to them as `[[DOKA_DB_PASSWORD]]` and
+`[[DOKA_CEK]]`.
+
+**Back up `docker/instance/doka-secrets`.** Without its `DOKA_CEK`, the encrypted data cannot
+be read.
+
+An installation made before doka 0.9.1 has a `cek.key` file per server and the password in
+the configuration. `setup.sh` moves them to `doka-secrets`, with the same key and the same
+password. Restart the servers with `docker compose up -d --force-recreate`, check them, then
+delete the folder `instance/backup-<date>`.
+
+To generate a token for this instance:
+
+```bash
+DOKA_SECRETS_FILE=$PWD/instance/doka-secrets doka-cli token generate
+```
 
 ## Differences from a normal installation
 

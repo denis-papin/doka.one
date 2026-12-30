@@ -1,0 +1,157 @@
+{
+  "clusters": [
+    {
+      "description": "What all the instances of doka share",
+      "name": "doka_base",
+      "constants": {
+        "DB_HOST": "localhost",
+        "DB_PORT": "5432",
+        "DB_USER": "doka",
+        "DB_POOL_SIZE": "10",
+        "KEY_MANAGER_HOST": "localhost",
+        "KEY_MANAGER_PORT": "30040",
+        "SESSION_MANAGER_HOST": "localhost",
+        "SESSION_MANAGER_PORT": "30050",
+        "ADMIN_SERVER_HOST": "localhost",
+        "ADMIN_SERVER_PORT": "30060",
+        "DOCUMENT_SERVER_HOST": "localhost",
+        "DOCUMENT_SERVER_PORT": "30070",
+        "FILE_SERVER_HOST": "localhost",
+        "FILE_SERVER_PORT": "30080",
+        "TIKA_SERVER_HOST": "localhost",
+        "TIKA_SERVER_PORT": "40010"
+      },
+      "services": [
+        {
+          "description": "Key manager configuration",
+          "name": "key-manager",
+          "properties": {
+            "server.port": "${KEY_MANAGER_PORT}",
+            "cek": "[[DOKA_CEK]]",
+            "db.hostname": "${DB_HOST}",
+            "db.port": "${DB_PORT}",
+            "db.name": "${AD_DB_NAME}",
+            "db.user": "${DB_USER}",
+            "db.password": "[[DOKA_DB_PASSWORD]]",
+            "db.pool_size": "${DB_POOL_SIZE}",
+            "log4rs.config": "${CONFIG_BASE}/key-manager/log4rs.yaml"
+          }
+        },
+        {
+          "description": "Session manager configuration",
+          "name": "session-manager",
+          "properties": {
+            "server.port": "${SESSION_MANAGER_PORT}",
+            "cek": "[[DOKA_CEK]]",
+            "db.hostname": "${DB_HOST}",
+            "db.port": "${DB_PORT}",
+            "db.name": "${AD_DB_NAME}",
+            "db.user": "${DB_USER}",
+            "db.password": "[[DOKA_DB_PASSWORD]]",
+            "db.pool_size": "${DB_POOL_SIZE}",
+            "log4rs.config": "${CONFIG_BASE}/session-manager/log4rs.yaml"
+          }
+        },
+        {
+          "description": "Admin server configuration",
+          "name": "admin-server",
+          "properties": {
+            "server.port": "${ADMIN_SERVER_PORT}",
+            "cek": "[[DOKA_CEK]]",
+            "db.hostname": "${DB_HOST}",
+            "db.port": "${DB_PORT}",
+            "db.name": "${AD_DB_NAME}",
+            "db.user": "${DB_USER}",
+            "db.password": "[[DOKA_DB_PASSWORD]]",
+            "db.pool_size": "${DB_POOL_SIZE}",
+            "cs_db.hostname": "${DB_HOST}",
+            "cs_db.port": "${DB_PORT}",
+            "cs_db.name": "${CS_DB_NAME}",
+            "cs_db.user": "${DB_USER}",
+            "fs_db.hostname": "${DB_HOST}",
+            "fs_db.port": "${DB_PORT}",
+            "fs_db.name": "${FS_DB_NAME}",
+            "fs_db.user": "${DB_USER}",
+            "km.host": "${KEY_MANAGER_HOST}",
+            "km.port": "${KEY_MANAGER_PORT}",
+            "sm.host": "${SESSION_MANAGER_HOST}",
+            "sm.port": "${SESSION_MANAGER_PORT}",
+            "log4rs.config": "${CONFIG_BASE}/admin-server/log4rs.yaml"
+          }
+        },
+        {
+          "description": "Document server configuration",
+          "name": "document-server",
+          "properties": {
+            "server.port": "${DOCUMENT_SERVER_PORT}",
+            "cek": "[[DOKA_CEK]]",
+            "db.hostname": "${DB_HOST}",
+            "db.port": "${DB_PORT}",
+            "db.name": "${CS_DB_NAME}",
+            "db.user": "${DB_USER}",
+            "db.password": "[[DOKA_DB_PASSWORD]]",
+            "db.pool_size": "${DB_POOL_SIZE}",
+            "km.host": "${KEY_MANAGER_HOST}",
+            "km.port": "${KEY_MANAGER_PORT}",
+            "sm.host": "${SESSION_MANAGER_HOST}",
+            "sm.port": "${SESSION_MANAGER_PORT}",
+            "tks.host": "${TIKA_SERVER_HOST}",
+            "tks.port": "${TIKA_SERVER_PORT}",
+            "log4rs.config": "${CONFIG_BASE}/document-server/log4rs.yaml"
+          }
+        },
+        {
+          "description": "File server configuration",
+          "name": "file-server",
+          "properties": {
+            "server.port": "${FILE_SERVER_PORT}",
+            "cek": "[[DOKA_CEK]]",
+            "db.hostname": "${DB_HOST}",
+            "db.port": "${DB_PORT}",
+            "db.name": "${FS_DB_NAME}",
+            "db.user": "${DB_USER}",
+            "db.password": "[[DOKA_DB_PASSWORD]]",
+            "db.pool_size": "${DB_POOL_SIZE}",
+            "km.host": "${KEY_MANAGER_HOST}",
+            "km.port": "${KEY_MANAGER_PORT}",
+            "sm.host": "${SESSION_MANAGER_HOST}",
+            "sm.port": "${SESSION_MANAGER_PORT}",
+            "ds.host": "${DOCUMENT_SERVER_HOST}",
+            "ds.port": "${DOCUMENT_SERVER_PORT}",
+            "tks.host": "${TIKA_SERVER_HOST}",
+            "tks.port": "${TIKA_SERVER_PORT}",
+            "log4rs.config": "${CONFIG_BASE}/file-server/log4rs.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "description": "Doka servers in WSL containers",
+      "name": "<INSTANCE>",
+      "inherit": "doka_base",
+      "constants": {
+        "CONFIG_BASE": "/etc/doka/<INSTANCE>",
+        "DB_HOST": "<DB_HOST>",
+        "DB_PORT": "<DB_PORT>",
+        "DB_USER": "<DB_USER>",
+        "DB_POOL_SIZE": "<DB_POOL_SIZE>",
+        "AD_DB_NAME": "ad_<INSTANCE>",
+        "CS_DB_NAME": "cs_<INSTANCE>",
+        "FS_DB_NAME": "fs_<INSTANCE>"
+      },
+      "services": [
+        {
+          "description": "Doka CLI configuration",
+          "name": "doka-cli",
+          "properties": {
+            "working.folder": "${CONFIG_BASE}/doka-cli/config",
+            "server.host": "localhost",
+            "as.port": "${ADMIN_SERVER_PORT}",
+            "ds.port": "${DOCUMENT_SERVER_PORT}",
+            "fs.port": "${FILE_SERVER_PORT}"
+          }
+        }
+      ]
+    }
+  ]
+}

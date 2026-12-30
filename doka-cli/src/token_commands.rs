@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use chrono::{DateTime, Duration, Utc};
+use common_config::conf_reader::{read_secret_file, secret_value};
 use common_config::properties::get_prop_value;
 use serde::{Deserialize, Serialize};
 
@@ -23,21 +24,23 @@ impl ClearSecurityToken {
     }
 }
 
-fn read_cek_from_file(cek_file: &Path) -> anyhow::Result<String> {
-    let cek_path = cek_file.to_str().ok_or(anyhow!("Wrong cek file"))?;
-    match std::fs::read_to_string(cek_file) {
-        Ok(content) => Ok(content),
-        Err(_e) => {
-            return Err(anyhow!("Cannot read the CEK file at {}", cek_path));
-        }
+/// Name of the secret that holds the key
+const CEK_SECRET_NAME: &str = "DOKA_CEK";
+
+/// The key of the given file, or else the secret DOKA_CEK
+fn read_cek(o_cek_file: Option<&str>) -> anyhow::Result<String> {
+    match o_cek_file {
+        Some(cek_file) => read_secret_file(Path::new(cek_file)),
+        None => secret_value(CEK_SECRET_NAME)
+            .ok_or_else(|| anyhow!("No key: use the option -c, or define the secret {}", CEK_SECRET_NAME)),
     }
 }
 
 ///
-pub fn token_generate(cek_file: &str) -> anyhow::Result<()> {
+pub fn token_generate(o_cek_file: Option<&str>) -> anyhow::Result<()> {
     println!("👶 Generate a security token...");
 
-    let cek = read_cek_from_file(&Path::new(&cek_file))?;
+    let cek = read_cek(o_cek_file)?;
     let clear_token = serde_json::to_string(&ClearSecurityToken::new())?;
     let security_token = DkEncrypt::new(CC20).encrypt_str(&clear_token, &cek)?;
 

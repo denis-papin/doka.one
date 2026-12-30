@@ -13,7 +13,7 @@ use common_config::properties::{get_prop_pg_connect_string, get_prop_value, set_
 use common_config::property_name::{LOG_CONFIG_FILE_PROPERTY, SERVER_PORT_PROPERTY};
 use commons_error::*;
 use commons_pg::sql_transaction_async::init_db_pool_async;
-use commons_services::read_cek_and_store;
+use commons_services::check_cek;
 use commons_services::token_lib::SessionToken;
 use commons_services::x_request_id::XRequestID;
 use dkdto::web_types::{
@@ -127,9 +127,8 @@ async fn main() {
         Ok(_) => {}
     }
 
-    // Read the CEK
-    log_info!("😎 Read Common Edible Key");
-    read_cek_and_store();
+    // The CEK is the `cek` property, resolved by read_config
+    check_cek();
 
     // Init DB pool
     let (connect_string, db_pool_size) =

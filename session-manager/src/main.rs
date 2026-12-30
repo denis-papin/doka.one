@@ -8,10 +8,10 @@ use log::*;
 
 use common_config::conf_reader::{read_config, read_env};
 use common_config::properties::{get_prop_pg_connect_string, get_prop_value, set_prop_values};
-use common_config::property_name::{COMMON_EDIBLE_KEY_PROPERTY, LOG_CONFIG_FILE_PROPERTY, SERVER_PORT_PROPERTY};
+use common_config::property_name::{LOG_CONFIG_FILE_PROPERTY, SERVER_PORT_PROPERTY};
 use commons_error::*;
 use commons_pg::sql_transaction_async::init_db_pool_async;
-use commons_services::read_cek_and_store;
+use commons_services::check_cek;
 use commons_services::token_lib::SecurityToken;
 use commons_services::x_request_id::XRequestID;
 use dkdto::web_types::{OpenSessionReply, OpenSessionRequest, SessionReply, WebType};
@@ -86,14 +86,10 @@ async fn main() {
         Ok(_) => {}
     }
 
-    // Read the CEK
-    log_info!("😎 Read Common Edible Key");
-    read_cek_and_store();
+    // The CEK is the `cek` property, resolved by read_config
+    check_cek();
 
-    let Ok(cek) = get_prop_value(COMMON_EDIBLE_KEY_PROPERTY) else {
-        panic!("💣 Cannot read the cek properties");
-    };
-    log_info!("😎 The CEK was correctly read : [{}]", format!("{}...", &cek[0..5]));
+    log_info!("😎 The CEK was correctly read");
 
     // Init DB pool
     let (connect_string, db_pool_size) =
