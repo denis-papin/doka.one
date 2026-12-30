@@ -22,6 +22,11 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/doka-one/target}"
 # psql as the administrator of the container, through its local socket (no password needed)
 pg() { docker exec -i "$PG_CONTAINER" sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$@"' psql "$@"; }
 
+stop() { echo "💣 $*" >&2; exit 1; }
+
+# The secrets are readable by their owner only, and the containers run as the user 1000
+[ "$(id -u)" = 1000 ] || stop "run this script as the user 1000, the user of the containers"
+
 echo "🚀 1/4 Build the servers"
 # Dev profile: it is already optimized (opt-level 2 in Cargo.toml) and compiles faster
 (cd "$ROOT" && cargo build $(printf -- '-p %s ' $SERVERS doka-cli))
@@ -65,27 +70,66 @@ for schema in dokaadmin dokasys keymanager; do
 done
 
 echo "🚀 4/4 Write the configuration in $OUT"
-if [ ! -f "$OUT/doka-config.json" ]; then
-  mkdir -p "$OUT/$INSTANCE"
-  # Same format as DkEncrypt::generate_random_key(): 32 bytes, base64url, no padding
-  CEK="$(head -c 32 /dev/urandom | basenc --base64url | tr -d '=\n')"
+CONFIG="$OUT/doka-config.json"
+SECRETS="$OUT/doka-secrets"
+BACKUP=""
+
+# The five servers share one key: it is the same in each old cek.key file
+read_old_key() {
+  local first="$OUT/$INSTANCE/key-manager/cek.key" s
+  for s in $SERVERS; do
+    cmp -s "$first" "$OUT/$INSTANCE/$s/cek.key" || stop "the cek.key files of $OUT/$INSTANCE are missing or different"
+  done
+  # The old servers used the line break as a part of the key
+  [ "$(wc -l < "$first")" = 0 ] || stop "$first ends with a line break: its data cannot be read with the new format"
+  cat "$first"
+}
+
+# A constant of the old configuration, which has one profile and one constant per line
+old_constant() { grep -oP "^\s*\"$1\"\s*:\s*\"\K[^\"]*" "$CONFIG" || stop "$1 not found in $CONFIG"; }
+
+if [ ! -f "$CONFIG" ] || grep -q '"app.ek"' "$CONFIG"; then
+  if [ -f "$CONFIG" ]; then
+    echo "Move the existing configuration to the format of doka 0.9.1"
+    CEK="$(read_old_key)"
+    PASSWORD="$(old_constant DB_PASSWORD)"
+    DB_HOST="$(old_constant DB_HOST)"
+    PG_PORT="$(old_constant DB_PORT)"
+    DB_USER="$(old_constant DB_USER)"
+    DB_POOL_SIZE="$(old_constant DB_POOL_SIZE)"
+    BACKUP="$OUT/backup-$(date +%Y%m%d-%H%M%S)"
+    (umask 077 && mkdir "$BACKUP" && cp -p "$CONFIG" "$BACKUP/" && cp -rp "$OUT/$INSTANCE" "$BACKUP/")
+  else
+    # Same format as DkEncrypt::generate_random_key(): 32 bytes, base64url, no padding
+    CEK="$(head -c 32 /dev/urandom | basenc --base64url | tr -d '=\n')"
+    PASSWORD="$(head -c 24 /dev/urandom | basenc --base16 | tr -d '\n')"
+    DB_HOST=127.0.0.1
+    DB_USER=doka
+    DB_POOL_SIZE=5
+    echo "alter role doka password '$PASSWORD';" | pg -d postgres
+  fi
   for s in $SERVERS; do
     mkdir -p "$OUT/$INSTANCE/$s"
-    printf '%s' "$CEK" > "$OUT/$INSTANCE/$s/cek.key"
-    cp "$HERE/log4rs.yaml" "$OUT/$INSTANCE/$s/log4rs.yaml"
+    [ -f "$OUT/$INSTANCE/$s/log4rs.yaml" ] || cp "$HERE/log4rs.yaml" "$OUT/$INSTANCE/$s/log4rs.yaml"
   done
-  PASSWORD="$(head -c 24 /dev/urandom | basenc --base16 | tr -d '\n')"
-  echo "alter role doka password '$PASSWORD';" | pg -d postgres
-  sed -e "s|<DOKA_INSTALL_DIR>|/etc/doka|; s|<DOKA_INSTANCE>|$INSTANCE|" \
-      -e "s|<DB_HOST>|127.0.0.1|; s|<DB_PORT>|$PG_PORT|; s|<DB_USER>|doka|; s|<DB_PASSWORD>|$PASSWORD|" \
-      -e 's|"DB_POOL_SIZE": "10"|"DB_POOL_SIZE": "5"|' \
-      -e "s|<AD_DB_NAME>|ad_$INSTANCE|; s|<CS_DB_NAME>|cs_$INSTANCE|; s|<FS_DB_NAME>|fs_$INSTANCE|" \
-      -e "s|<KM_PORT>|30040|; s|<SM_PORT>|30050|; s|<AS_PORT>|30060|; s|<DS_PORT>|30070|; s|<FS_PORT>|30080|" \
-      -e "s|<HB_PORT>|30090|; s|<TKS_PORT>|40010|" \
-      -e "s|<[A-Z]*_HOST>|localhost|" \
-      "$SQL/doka-config.json" > "$OUT/doka-config.json.tmp"
+  (umask 077 && cat > "$SECRETS.tmp" <<EOF
+# Secrets of doka. Never put this file in git nor in a shared folder.
+DOKA_CEK=$CEK
+DOKA_DB_PASSWORD=$PASSWORD
+EOF
+  )
+  mv "$SECRETS.tmp" "$SECRETS"
+  sed -e "s|<INSTANCE>|$INSTANCE|g" \
+      -e "s|<DB_HOST>|$DB_HOST|; s|<DB_PORT>|$PG_PORT|; s|<DB_USER>|$DB_USER|; s|<DB_POOL_SIZE>|$DB_POOL_SIZE|" \
+      "$HERE/doka-config.template.json" > "$CONFIG.tmp"
   # Written last: its presence means that the configuration is complete
-  mv "$OUT/doka-config.json.tmp" "$OUT/doka-config.json"
+  mv "$CONFIG.tmp" "$CONFIG"
+  for s in $SERVERS; do rm -f "${OUT:?}/${INSTANCE:?}/${s:?}/cek.key"; done
 fi
 
 echo "😎 Ready. Start the servers with: docker compose up -d"
+if [ -n "$BACKUP" ]; then
+  echo "⚠️ The old configuration, with its password and key, is in $BACKUP."
+  echo "   Restart the servers with: docker compose up -d --force-recreate"
+  echo "   Delete this folder once they work."
+fi

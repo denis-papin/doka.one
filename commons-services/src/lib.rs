@@ -1,11 +1,9 @@
-use std::path::Path;
 use std::process::exit;
 
 use log::error;
 
-use common_config::conf_reader::cek_read_once;
-use common_config::properties::{get_prop_value, set_prop_value};
-use common_config::property_name::{COMMON_EDIBLE_KEY_FILE_PROPERTY, COMMON_EDIBLE_KEY_PROPERTY};
+use common_config::properties::get_prop_value;
+use common_config::property_name::COMMON_EDIBLE_KEY_PROPERTY;
 use commons_error::*;
 
 pub mod database_lib;
@@ -26,17 +24,10 @@ macro_rules! try_or_return {
     }};
 }
 
-pub fn read_cek_and_store() {
-    let Ok(cek_file) = get_prop_value(COMMON_EDIBLE_KEY_FILE_PROPERTY) else {
-        log_error!("Cannot read CEK");
+/// Stop the server when the configuration gives no Common Edible Key
+pub fn check_cek() {
+    if get_prop_value(COMMON_EDIBLE_KEY_PROPERTY).unwrap_or_default().is_empty() {
+        log_error!("💣 The configuration has no [{}] property", COMMON_EDIBLE_KEY_PROPERTY);
         exit(-28);
-    };
-    let cek = match cek_read_once(Path::new(&cek_file), false) {
-        Ok(s) => s,
-        Err(e) => {
-            log_error!("{:?} {:?}", &cek_file, e);
-            exit(-29);
-        }
-    };
-    set_prop_value(COMMON_EDIBLE_KEY_PROPERTY, &cek);
+    }
 }

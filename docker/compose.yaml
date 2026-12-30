@@ -12,6 +12,7 @@ x-doka-server: &doka-server
   restart: unless-stopped
   environment:
     DOKA_ENV: /etc/doka/doka-config.json
+    DOKA_SECRETS_FILE: /etc/doka/doka-secrets
     DOKA_CLUSTER_PROFILE: wsl
   volumes:
     - ./instance:/etc/doka:ro

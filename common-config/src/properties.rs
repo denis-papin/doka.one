@@ -23,7 +23,7 @@ pub fn set_prop_value(prop_name: &str, value: &str) {
     if let Ok(mut props) = PROPS.write() {
         props.insert(prop_name.to_string(), value.to_string());
     } else {
-        eprintln!("⚠️ Impossible d'acquérir le verrou d'écriture pour PROPS");
+        eprintln!("⛔ Impossible d'acquérir le verrou d'écriture pour PROPS");
     }
 }
 
@@ -52,15 +52,20 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    // Petite aide pour partir d'une map vide avant chaque test
-    fn reset_props() {
-        let mut props = PROPS.write().unwrap();
-        props.clear();
+    // PROPS est partagée par tous les tests, que cargo lance en parallèle :
+    // chaque test garde ce verrou jusqu'à sa fin, pour ne pas voir les valeurs d'un autre.
+    static PROPS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // Petite aide pour partir d'une map vide avant chaque test ; le verrou rendu se garde jusqu'à la fin du test.
+    fn reset_props() -> std::sync::MutexGuard<'static, ()> {
+        let guard = PROPS_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        PROPS.write().unwrap().clear();
+        guard
     }
 
     #[test]
     fn test_set_and_get_prop_value() {
-        reset_props();
+        let _props_lock = reset_props();
 
         set_prop_value("username", "alice");
         let val = get_prop_value("username").unwrap();
@@ -70,7 +75,7 @@ mod tests {
 
     #[test]
     fn test_get_prop_value_not_found() {
-        reset_props();
+        let _props_lock = reset_props();
 
         let result = get_prop_value("missing_key");
 
@@ -80,7 +85,7 @@ mod tests {
 
     #[test]
     fn test_set_prop_values_overwrites_existing() {
-        reset_props();
+        let _props_lock = reset_props();
 
         set_prop_value("username", "bob");
         assert_eq!(get_prop_value("username").unwrap(), "bob");
@@ -97,7 +102,7 @@ mod tests {
 
     #[test]
     fn test_multiple_set_prop_value() {
-        reset_props();
+        let _props_lock = reset_props();
 
         set_prop_value("key1", "val1");
         set_prop_value("key2", "val2");

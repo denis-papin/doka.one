@@ -25,9 +25,9 @@
         "description": "Generate a token like the login process but require a secret key instead",
         "options": [
           {
-            "description": "Master key of the system",
+            "description": "File that holds the master key of the system (default: the secret DOKA_CEK)",
             "flags": ["-c", "--cekfile"],
-            "required": true,
+            "required": false,
             "hasValue": true,
             "key": "cekfile"
           }
