@@ -81,9 +81,15 @@ mod f0010_cli_tags_tests {
         }
 
         fn run(&self, args: &[&str]) -> Outcome {
-            // The tests are in target/<profile>/deps, the program is one folder above
+            // The program is in target/<profile>, above the tests: how deep they are depends on the version of cargo
+            let name = format!("doka-cli{}", std::env::consts::EXE_SUFFIX);
             let test_program = std::env::current_exe().unwrap();
-            let program = test_program.parent().unwrap().parent().unwrap().join("doka-cli");
+            let program = test_program
+                .ancestors()
+                .skip(1)
+                .map(|folder| folder.join(&name))
+                .find(|path| path.is_file())
+                .unwrap_or_else(|| PathBuf::from(&name));
             let output = Command::new(&program)
                 .args(args)
                 .env("DOKA_CLI_ENV", &self.folder)

@@ -71,9 +71,7 @@ pub(crate) fn file_download(path: &str, file_ref: &str) -> anyhow::Result<()> {
                 println!("Document not stored because it's empty");
             }
         }
-        Err(e) => {
-            println!("Status Code: {}", e.message);
-        }
+        Err(e) => return Err(anyhow!("{}", e.message)),
     }
     Ok(())
 }
@@ -97,9 +95,7 @@ pub(crate) fn file_info(file_ref: &str) -> anyhow::Result<()> {
             let s = serde_json::to_string_pretty(&reply).unwrap();
             println!("{}", &s);
         }
-        Err(e) => {
-            println!("Status Code: {}", e.message);
-        }
+        Err(e) => return Err(anyhow!("{}", e.message)),
     }
     Ok(())
 }
@@ -120,9 +116,7 @@ pub(crate) fn file_list(pattern: &str) -> anyhow::Result<()> {
             let s = serde_json::to_string_pretty(&reply).unwrap();
             println!("{}", &s);
         }
-        Err(e) => {
-            println!("Status Code: {}", e.message);
-        }
+        Err(e) => return Err(anyhow!("{}", e.message)),
     }
     Ok(())
 }
@@ -154,9 +148,7 @@ pub(crate) fn file_loading() -> anyhow::Result<()> {
                 );
             }
         }
-        Err(e) => {
-            println!("Status Code: {}", e.message);
-        }
+        Err(e) => return Err(anyhow!("{}", e.message)),
     }
     Ok(())
 }
