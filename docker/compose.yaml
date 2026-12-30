@@ -1,0 +1,87 @@
+# The doka servers, in WSL, on the PostgreSQL container that already exists.
+#   First time:  ./setup.sh                 (from doka.one/docker, in WSL)
+#   Afterwards:  docker compose up -d
+#
+# Host network: the servers listen on 127.0.0.1 and call each other on localhost.
+# Windows reaches them on the same ports, http://localhost:30040 to 30080.
+name: doka
+
+x-doka-server: &doka-server
+  image: doka-one:local
+  network_mode: host
+  restart: unless-stopped
+  environment:
+    DOKA_ENV: /etc/doka/doka-config.json
+    DOKA_CLUSTER_PROFILE: wsl
+  volumes:
+    - ./instance:/etc/doka:ro
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
+services:
+  key-manager:
+    <<: *doka-server
+    container_name: doka-key-manager
+    command: ["key-manager"]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/30040"]
+
+  session-manager:
+    <<: *doka-server
+    container_name: doka-session-manager
+    command: ["session-manager"]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/30050"]
+
+  admin-server:
+    <<: *doka-server
+    container_name: doka-admin-server
+    command: ["admin-server"]
+    depends_on:
+      key-manager: { condition: service_healthy }
+      session-manager: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/30060"]
+
+  document-server:
+    <<: *doka-server
+    container_name: doka-document-server
+    command: ["document-server"]
+    depends_on:
+      key-manager: { condition: service_healthy }
+      session-manager: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/30070"]
+
+  file-server:
+    <<: *doka-server
+    container_name: doka-file-server
+    command: ["file-server"]
+    depends_on:
+      document-server: { condition: service_healthy }
+      tika: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/30080"]
+
+  # Text extraction, used by the file server
+  tika:
+    image: maven:3.9-eclipse-temurin-25 # only for its Java
+    container_name: doka-tika
+    network_mode: host
+    restart: unless-stopped
+    user: "1000:1000"
+    working_dir: /tmp
+    entrypoint: ["java", "-jar", "/opt/tika-server.jar", "--host", "127.0.0.1", "--port", "40010"]
+    volumes:
+      - ${TIKA_JAR:-../../tika/tika-server-standard-2.2.0.jar}:/opt/tika-server.jar:ro
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/40010"]
