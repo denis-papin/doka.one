@@ -289,7 +289,8 @@ WHERE compiled_query_id = :p_compiled_query_id"#,
         query
             .delete(trans)
             .await
-            .map_err(err_fwd!("Cannot delete compiled query conditions, follower=[{}]", &self.follower))
+            .map_err(err_fwd!("Cannot delete compiled query conditions, follower=[{}]", &self.follower))?;
+        Ok(())
     }
 
     async fn insert_compiled_query_conditions(

@@ -66,15 +66,28 @@
         ]
       },
       {
+        "name": "disable",
+        "description": "Disable a customer, before its deletion",
+        "options": [
+          {
+            "description": "Customer code",
+            "flags": ["-cc"],
+            "required": true,
+            "hasValue": true,
+            "key": "customer-code"
+          }
+        ]
+      },
+      {
         "name": "delete",
         "description": "delete a customer and all the users",
         "options": [
           {
-            "description": "Customer name",
-            "flags": ["-n", "--name"],
+            "description": "Customer code",
+            "flags": ["-cc"],
             "required": true,
             "hasValue": true,
-            "key": "name"
+            "key": "customer-code"
           }
         ]
       }
@@ -100,6 +113,56 @@
             "required": true,
             "hasValue": true,
             "key": "password"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "tag",
+    "sub": [
+      {
+        "name": "create",
+        "description": "Create a tag",
+        "options": [
+          {
+            "flags": ["-n", "--name"],
+            "description": "Tag name",
+            "required": true,
+            "hasValue": true,
+            "key": "name"
+          },
+          {
+            "flags": ["-t", "--type"],
+            "description": "text, bool, int, decimal, date, datetime, link or multi",
+            "required": true,
+            "hasValue": true,
+            "key": "type"
+          },
+          {
+            "flags": ["-v", "--values"],
+            "description": "Allowed values of a multi tag, e.g. \"[BLUE, RED]\". In PowerShell 5.1, write each inner quote as \\\": '[\\\"bleu foncé\\\", RED]'",
+            "required": false,
+            "hasValue": true,
+            "key": "values"
+          }
+        ]
+      },
+      {
+        "name": "list",
+        "description": "List the tags",
+        "options": []
+      },
+      {
+        "name": "delete",
+        "description": "Delete a tag that no item uses",
+        "options": [
+          {
+            "flags": ["-id"],
+            "description": "Tag identifier, as shown by \"tag list\"",
+            "required": true,
+            "hasValue": true,
+            "key": "id"
           }
         ]
       }
@@ -135,7 +198,7 @@
           },
           {
             "flags": ["-p", "--properties"],
-            "description": "List of properties",
+            "description": "List of properties, e.g. \"(prio:25:int)(color:[BLUE, RED]:multi)\"",
             "required": false,
             "hasValue": true,
             "key": "name"
@@ -188,8 +251,8 @@
           },
           {
             "flags": ["-u", "--update"],
-            "description": "add the tags or change the values",
-            "required": true,
+            "description": "add the tags or change the values, same syntax as the properties of \"item create\"",
+            "required": false,
             "hasValue": true,
             "key": "a"
           }

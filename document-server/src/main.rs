@@ -136,7 +136,8 @@ pub(crate) async fn update_item_tag(
 
 #[derive(Serialize, Deserialize)]
 pub struct DeleteTagsQuery {
-    pub names: Vec<String>,
+    /// Tag names separated by commas: a query string cannot hold a list
+    pub tag_names: String,
 }
 
 ///
@@ -149,10 +150,11 @@ pub struct DeleteTagsQuery {
 pub(crate) async fn delete_item_tag(
     session_token: SessionToken,
     Path(item_id): Path<i64>,
-    Query(tag_names): Query<DeleteTagsQuery>,
+    Query(query): Query<DeleteTagsQuery>,
 ) -> WebType<SimpleMessage> {
     let delegate = ItemDelegate::new(session_token, XRequestID::from_value(None));
-    delegate.delete_item_tag(item_id, tag_names.names).await
+    let tag_names = query.tag_names.split(',').map(str::to_string).collect();
+    delegate.delete_item_tag(item_id, tag_names).await
 }
 
 type Type = GetTagReply;

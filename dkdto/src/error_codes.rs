@@ -80,6 +80,8 @@ pub static BAD_TAG_FOR_ITEM: Lazy<ApiError<'static>> =
     Lazy::new(|| ApiError::borrowed(StatusCode::BAD_REQUEST.as_u16(), "Bad tag definition"));
 pub static MISSING_TAG_FOR_ITEM: Lazy<ApiError<'static>> =
     Lazy::new(|| ApiError::borrowed(StatusCode::BAD_REQUEST.as_u16(), "Missing or Incorrect tag definition"));
+pub static TAG_NOT_FOUND: Lazy<ApiError<'static>> =
+    Lazy::new(|| ApiError::borrowed(StatusCode::NOT_FOUND.as_u16(), "Tag not found"));
 pub static BAD_TAG_DEFINITION: Lazy<ApiError<'static>> =
     Lazy::new(|| ApiError::borrowed(StatusCode::BAD_REQUEST.as_u16(), "Incorrect predefined values for the tag"));
 
