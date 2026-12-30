@@ -54,7 +54,7 @@ User created:  denis@isd.lu
 
 ```bash
 dk customer disable 
-    -c --customer_code  fd2da7e1
+    -cc  fd2da7e1
 ```
 
 Customer disabled
@@ -208,6 +208,60 @@ Downloaded file :  planet.pdf, reference: AFGF456
 > Download the binary content of a file and save it in the file path.  
 
 ---
+
+**Create a tag [session]**
+
+```bash
+dk tag create
+    -n --name    color
+    -t --type    multi
+    -v --values  "[BLUE, GREEN, RED]"           Only for the type multi
+```
+
+Tag successfully created, id : 42
+
+> The types are text, bool, int, decimal, date, datetime, link and multi.
+> An item holds any number of the values of a "multi" tag. Create this tag before you use
+> it: the other types are created by the first item that uses them.
+>
+> Put a value between double quotes when it holds anything else than unaccented letters,
+> digits, `_` and `-`. Between quotes, write `#"`, `#%` and `##` for `"`, `%` and `#`.
+>
+> The shell removes its own quotes. Write the quotes of a list as follows:
+
+| Shell | Command |
+|-------|---------|
+| bash | `dk tag create -n label -t multi -v '["bleu foncé", RED]'` |
+| Windows PowerShell 5.1 | `dk tag create -n label -t multi -v '[\"bleu foncé\", RED]'` |
+| `cmd.exe` | `dk tag create -n label -t multi -v "[\"bleu foncé\", RED]"` |
+
+---
+
+**List the tags [session]**
+
+```bash
+dk tag list
+```
+
+id:42   name:color   type:multi   values:[BLUE, GREEN, RED]
+
+> The values can be copied as they are into a command or a filter.
+
+---
+
+**Delete a tag [session]**
+
+```bash
+dk tag delete
+    -id  42
+```
+
+Tag successfully deleted, id : 42
+
+> The tag is deleted with its list of values. The server refuses as long as an item carries
+> it: remove it from the item first, with `dk item tag -id 459 -d color`.
+
+---
 **Create items [session]**
 
 > Create an item in the system with properties and the document attached
@@ -238,8 +292,9 @@ dk item tag
 
 Tags added to item with id : 459
 
-* text, bool, int, decimal, date, datetime, link are the possible type to use for a tag.
+* text, bool, int, decimal, date, datetime, link, multi are the possible type to use for a tag.
 *  "(category:bureau)(origin:2024-10-01:date)"  the type can be placed in the third section of the tag definition, "text" is implicit.
+* "(color:[BLUE, RED]:multi)" writes a set of values. It replaces the previous set, and `[]` empties it.
 * The "link" type is used to establish a connection to another item :  (original_document:4:link)
 
 ----

@@ -149,6 +149,11 @@ impl WebServer {
 
         let response = request_builder_2.send()?;
         let status_code = response.status();
+        if status_code.as_u16() >= 300 {
+            // The body is the error message, not the document
+            let body = response.text().unwrap_or_default();
+            return Ok(Err(extract_api_error(status_code.as_u16(), &body)));
+        }
         let mime_type = response.headers().get("content-type").ok_or(anyhow!("No content-type"))?.to_str()?;
         let mb = MediaBytes { media_type: mime_type.to_string(), data: response.bytes()? };
         Ok(WebResponse::from_item(status_code.as_u16(), mb))
@@ -480,11 +485,14 @@ impl DocumentServerClient {
     }
 
     ///
-    /// TODO perform URL escaping
+    /// The names are separated by commas, so a name that holds a comma cannot be removed
     ///
     pub fn delete_item_tag(&self, item_id: i64, tag_names: &[String], sid: &str) -> WebResponse<SimpleMessage> {
         // http://{}:{}/document-server/item/<item_id>/tags?tag_names=<tag_names>
-        let end_point = format!("item/{0}/tags?tag_names={1}", item_id, tag_names.join(","));
+        // Without the encoding, a name such as "R&D" would be cut, and another tag removed
+        let encoded_names: Vec<String> =
+            tag_names.iter().map(|name| utf8_percent_encode(name, NON_ALPHANUMERIC).to_string()).collect();
+        let end_point = format!("item/{0}/tags?tag_names={1}", item_id, encoded_names.join(","));
         let url = self.server.build_url(&end_point);
         self.server.delete_data_retry(&url, &Sid(sid.to_owned()))
     }
@@ -639,7 +647,9 @@ impl FileServerClient {
         // let url = format!("http://{}:{}/file-server/info/{}", &self.server.server_name, self.server.port);
         let url = self.server.build_url_with_refcode("info", &file_ref);
         // let url = self.server.build_url("info/1ABH234");
-        self.server.get_data_retry(&url, &Sid(sid.to_string()))
+        // The server answers 200 with an empty reply when the reference is unknown
+        let reply: Option<GetFileInfoReply> = self.server.get_data_retry(&url, &Sid(sid.to_string()))?;
+        reply.ok_or_else(|| ApiError::borrowed(StatusCode::NOT_FOUND.as_u16(), "File not found"))
     }
 
     pub fn stats(&self, file_ref: &str, sid: &str) -> WebResponse<GetFileInfoShortReply> {

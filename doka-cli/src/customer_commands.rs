@@ -1,7 +1,6 @@
 use anyhow::anyhow;
 
 use common_config::properties::get_prop_value;
-use commons_error::*;
 use dkdto::web_types::CreateCustomerRequest;
 use doka_cli::request_client::AdminServerClient;
 
@@ -20,7 +19,7 @@ pub(crate) fn create_customer(customer_name: &str, email: &str, admin_password: 
         email: email.to_string(),
         admin_password: admin_password.to_string(),
     };
-    let token = read_security_token().map_err(eprint_fwd!("Cannot read security token"))?;
+    let token = read_security_token().map_err(|e| anyhow!("Cannot read security token, {}", e))?;
     let reply = client.create_customer(&create_customer_request, &token);
 
     match reply {

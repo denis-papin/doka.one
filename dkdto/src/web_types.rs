@@ -416,7 +416,7 @@ const TAG_TYPE_DOUBLE: &str = "decimal";
 const TAG_TYPE_DATE: &str = "date";
 const TAG_TYPE_DATETIME: &str = "datetime";
 const TAG_TYPE_LINK: &str = "link";
-const TAG_TYPE_MULTI: &str = "multi";
+pub const TAG_TYPE_MULTI: &str = "multi";
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum TagType {

@@ -17,7 +17,7 @@ pub(crate) struct ParamOption {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Subcommand {
-    name: String,
+    pub(crate) name: String,
     description: String,
     options: Vec<ParamOption>,
 }
@@ -25,7 +25,7 @@ pub(crate) struct Subcommand {
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Command {
     pub(crate) name: String,
-    sub: Vec<Subcommand>,
+    pub(crate) sub: Vec<Subcommand>,
 }
 
 // Help Display

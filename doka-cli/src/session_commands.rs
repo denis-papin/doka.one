@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 
 use anyhow::anyhow;
 
@@ -29,10 +29,7 @@ pub(crate) fn session_login(user_name: &str, user_password: &str) -> anyhow::Res
             println!("😎 Session successfully opened, session id : {}... ", &reply.session_id[0..7]);
             Ok(())
         }
-        Err(e) => {
-            eprintln!("{:?}", e);
-            Err(anyhow!("{} - {}", e.http_error_code, e.message))
-        }
+        Err(e) => Err(anyhow!("{} - {}", e.http_error_code, e.message)),
     }
 }
 
@@ -47,7 +44,10 @@ fn write_session_id(session_id: &str) -> anyhow::Result<()> {
 }
 
 pub(crate) fn read_session_id() -> anyhow::Result<String> {
-    let file = File::open(get_target_file("session.id")?)?;
+    let file = File::open(get_target_file("session.id")?).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => anyhow!("No open session. Run \"doka-cli session login\" first."),
+        _ => anyhow!("Cannot read the session file, {}", e),
+    })?;
     let mut buf_reader = BufReader::new(file);
     let mut content: String = "".to_string();
     let _ = buf_reader.read_to_string(&mut content)?;

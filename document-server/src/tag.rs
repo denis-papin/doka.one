@@ -18,7 +18,7 @@ use dkdto::error_codes::{
     BAD_TAG_DEFINITION, INCORRECT_CHAR_TAG_NAME, INCORRECT_DEFAULT_BOOLEAN_VALUE, INCORRECT_DEFAULT_DATETIME_VALUE,
     INCORRECT_DEFAULT_DATE_VALUE, INCORRECT_DEFAULT_DOUBLE_VALUE, INCORRECT_DEFAULT_INTEGER_VALUE,
     INCORRECT_DEFAULT_LINK_LENGTH, INCORRECT_DEFAULT_STRING_LENGTH, INCORRECT_LENGTH_TAG_NAME, INCORRECT_TAG_TYPE,
-    INTERNAL_DATABASE_ERROR, STILL_IN_USE,
+    INTERNAL_DATABASE_ERROR, STILL_IN_USE, TAG_NOT_FOUND,
 };
 use dkdto::web_types::{
     AddTagReply, AddTagRequest, GetTagReply, SimpleMessage, TagElement, TagType, WebType, WebTypeBuilder,
@@ -314,13 +314,18 @@ impl TagDelegate {
 
         let sql_delete = SQLChangeAsync { sql_query, params, sequence_name: "".to_string() };
 
-        let Ok(_tag_id) = sql_delete.delete(&mut trans).await.map_err(err_fwd!(
+        let Ok(nb_deleted) = sql_delete.delete(&mut trans).await.map_err(err_fwd!(
             "💣 Tag delete failed, tag_id=[{}], follower=[{}]",
             tag_id,
             &self.follower
         )) else {
             return WebType::from_api_error(&INTERNAL_DATABASE_ERROR);
         };
+
+        if nb_deleted == 0 {
+            log_error!("💣 The tag does not exist, tag_id=[{}], follower=[{}]", tag_id, &self.follower);
+            return WebType::from_api_error(&TAG_NOT_FOUND);
+        }
 
         if trans.commit().await.map_err(err_fwd!("💣 Commit failed, follower={}", &self.follower)).is_err() {
             return WebType::from_api_error(&INTERNAL_DATABASE_ERROR);
