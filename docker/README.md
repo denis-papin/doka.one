@@ -21,7 +21,7 @@ Run these commands in WSL, from `doka.one/docker`.
 
 ```bash
 ./setup.sh                 # first time, and after each code change
-docker compose up -d       # start (add --force-recreate after a new setup.sh)
+docker compose up -d       # start (add --force-recreate after a new setup.sh with the same version)
 docker compose ps          # status
 docker logs -f doka-document-server
 docker compose down        # stop; the data stays in PostgreSQL
@@ -29,6 +29,10 @@ docker compose down        # stop; the data stays in PostgreSQL
 
 `setup.sh` needs Rust in WSL and `tika-server-standard-2.2.0.jar` in the `tika` folder
 next to `doka.one`. Set `TIKA_JAR` if it is elsewhere.
+
+The image is `doka-one:<version>`. To change the version, edit `[workspace.package]` in the
+main `Cargo.toml`, then run `setup.sh` again. The servers and `doka-cli` show it when they
+start.
 
 For another PostgreSQL container:
 

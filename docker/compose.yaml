@@ -7,7 +7,7 @@
 name: doka
 
 x-doka-server: &doka-server
-  image: doka-one:local
+  image: doka-one:${DOKA_VERSION:?run ./setup.sh first} # written in .env by setup.sh
   network_mode: host
   restart: unless-stopped
   environment:

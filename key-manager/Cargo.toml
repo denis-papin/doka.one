@@ -1,6 +1,6 @@
 [package]
 name = "key-manager"
-version = "0.3.0"
+version.workspace = true
 authors = ["dpapin1118 <denis.pro@isd.lu>"]
 edition = "2024"
 

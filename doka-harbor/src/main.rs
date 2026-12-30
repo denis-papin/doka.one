@@ -296,7 +296,7 @@ async fn upload_page() -> Html<String> {
 async fn main() {
     const PROGRAM_NAME: &str = "Harbor";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "harbor";
     const VAR_NAME: &str = "DOKA_ENV";

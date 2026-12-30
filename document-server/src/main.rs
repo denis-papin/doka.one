@@ -247,7 +247,7 @@ pub(crate) async fn delete_text_indexing(
 async fn main() {
     const PROGRAM_NAME: &str = "Document Server";
 
-    println!("😎 Init {}", PROGRAM_NAME);
+    println!("😎 Init {}, version {}", PROGRAM_NAME, env!("CARGO_PKG_VERSION"));
 
     const PROJECT_CODE: &str = "document-server";
     const VAR_NAME: &str = "DOKA_ENV";

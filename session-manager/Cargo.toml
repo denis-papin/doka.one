@@ -1,6 +1,6 @@
 [package]
 name = "session-manager"
-version = "0.3.0"
+version.workspace = true
 edition = "2024"
 authors = ["dpapin1118 <denis.pro@isd.lu>"]
 
