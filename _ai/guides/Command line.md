@@ -267,7 +267,7 @@ dk item search
 id:459   planet.pdf       category:astro       email_number:789845
 
 > List all items whose properties match the filter. The filter follows the
-> Doka Filter Syntax (DFS) — see `_ai/specs/filter-syntax.md`.
+> Doka Filter Syntax (DFS) — see `_ai/specs/doka-filter-syntax-DFS 2.0 (draft).md`.
 >
 > Quick reference:
 > - Conditions: `attribute <op> value`, with `<op>` ∈ `== != < <= > >= LIKE`.

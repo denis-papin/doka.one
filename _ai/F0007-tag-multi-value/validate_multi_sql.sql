@@ -3,7 +3,7 @@
 --
 -- Purpose: prove the FINAL SQL (columns, predicates, GIN index, and the full
 -- LEFT-OUTER-JOIN-per-condition query shape) is valid PostgreSQL and returns
--- the right rows — BEFORE writing any of the Rust DSL compilation chain.
+-- the right rows — BEFORE writing any of the Rust DFS compilation chain.
 --
 -- This is a throwaway sandbox: it creates schema `f0007_validate`, seeds a few
 -- items, runs one COMPLETE query per operator, and drops everything at the end.
@@ -11,7 +11,7 @@
 --
 -- Run:  psql -f validate_multi_sql.sql "postgresql://user:pwd@host:5432/db"
 --
--- Each query is preceded by the DSL filter it stands for and the item ids it
+-- Each query is preceded by the DFS filter it stands for and the item ids it
 -- must return. Eyeball the result against the "-- expect:" line.
 -- ============================================================================
 
@@ -49,7 +49,7 @@ CREATE UNIQUE INDEX tag_value_tag_item_udx ON tag_value USING btree (tag_id, ite
 -- --- Seed data --------------------------------------------------------------
 -- One Multi tag `color` with a 5-value vocabulary.
 
--- DSL (define the Multi tag + its vocabulary), indicative CLI surface:
+-- CLI (define the Multi tag + its vocabulary), indicative surface:
 --   doka-cli tag create --name color --type multi \
 --                       --predef "BLUE,GOLD,GREEN,RED,YELLOW"
 INSERT INTO tag_definition (id, "name", "type", predef_values) VALUES
@@ -57,18 +57,18 @@ INSERT INTO tag_definition (id, "name", "type", predef_values) VALUES
 
 -- Items and their color set. value_multi is stored ALREADY sorted + deduped,
 -- exactly as the write path (Rule 3) will canonicalize it.
--- The DSL column shows the tag as typed on the write side, e.g.
+-- The CLI column shows the tag as typed on the write side, e.g.
 --   doka-cli item tag -id 1 -u "(color:RED,BLUE:multi)"
 INSERT INTO item (id) VALUES (1),(2),(3),(4),(5),(6),(7);
 
 INSERT INTO tag_value (id, tag_id, item_id, value_multi) VALUES
-    (101, 1, 1, ARRAY['BLUE','RED']),          -- i1  DSL (color:RED,BLUE:multi)   -> {BLUE,RED}
-    (102, 1, 2, ARRAY['BLUE','YELLOW']),       -- i2  DSL (color:BLUE,YELLOW:multi)-> {BLUE,YELLOW}
-    (103, 1, 3, ARRAY[]::text[]),              -- i3  DSL (color::multi)           -> {}  (empty set)
-    (104, 1, 4, ARRAY['BLUE','GREEN','RED']),  -- i4  DSL (color:GREEN,RED,BLUE:multi) -> {BLUE,GREEN,RED}
-    (105, 1, 5, ARRAY['GREEN','RED']),         -- i5  DSL (color:GREEN,RED:multi)  -> {GREEN,RED}
-    (106, 1, 6, ARRAY['GOLD']);                -- i6  DSL (color:GOLD:multi)       -> {GOLD}
--- i7 has NO color row at all — models an item never given the tag (no DSL write).
+    (101, 1, 1, ARRAY['BLUE','RED']),          -- i1  CLI (color:RED,BLUE:multi)   -> {BLUE,RED}
+    (102, 1, 2, ARRAY['BLUE','YELLOW']),       -- i2  CLI (color:BLUE,YELLOW:multi)-> {BLUE,YELLOW}
+    (103, 1, 3, ARRAY[]::text[]),              -- i3  CLI (color::multi)           -> {}  (empty set)
+    (104, 1, 4, ARRAY['BLUE','GREEN','RED']),  -- i4  CLI (color:GREEN,RED,BLUE:multi) -> {BLUE,GREEN,RED}
+    (105, 1, 5, ARRAY['GREEN','RED']),         -- i5  CLI (color:GREEN,RED:multi)  -> {GREEN,RED}
+    (106, 1, 6, ARRAY['GOLD']);                -- i6  CLI (color:GOLD:multi)       -> {GOLD}
+-- i7 has NO color row at all — models an item never given the tag (no CLI write).
 
 -- ============================================================================
 -- The generator's per-condition shape (from SEARCH_CONDITION_SQL.md):
@@ -88,7 +88,7 @@ INSERT INTO tag_value (id, tag_id, item_id, value_multi) VALUES
 -- ============================================================================
 
 \echo '--- ANY [GREEN, RED]  -> expect: 1, 4, 5 ---'
--- DSL filter : (color ANY [GREEN, RED])
+-- DFS filter : (color ANY [GREEN, RED])
 -- CLI        : doka-cli item search -f "(color ANY [GREEN, RED])"
 -- predicate  : value_multi && ARRAY['GREEN','RED']
 SELECT i.id
@@ -104,7 +104,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- ALL [GREEN, RED]  -> expect: 4, 5 ---'
--- DSL filter : (color ALL [GREEN, RED])
+-- DFS filter : (color ALL [GREEN, RED])
 -- CLI        : doka-cli item search -f "(color ALL [GREEN, RED])"
 -- predicate  : value_multi && ARRAY['GREEN'] AND value_multi && ARRAY['RED']
 SELECT i.id
@@ -121,7 +121,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- NONE [GREEN, RED]  -> expect: 2, 3, 6 (tagged-only; i7 absent) ---'
--- DSL filter : (color NONE [GREEN, RED])
+-- DFS filter : (color NONE [GREEN, RED])
 -- CLI        : doka-cli item search -f "(color NONE [GREEN, RED])"
 -- predicate  : NOT (value_multi && ARRAY['GREEN','RED'])
 -- NOTE: i7 has no color row, so the JOIN never sees it and it is NOT returned
@@ -141,7 +141,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- IS [GREEN, RED]  -> expect: 5 ---'
--- DSL filter : (color IS [GREEN, RED])
+-- DFS filter : (color IS [GREEN, RED])
 -- CLI        : doka-cli item search -f "(color IS [GREEN, RED])"
 -- predicate  : value_multi = ARRAY['GREEN','RED']
 SELECT i.id
@@ -157,7 +157,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- IS []  -> expect: 3 (the tagged empty set {}; NOT the untagged i7) ---'
--- DSL filter : (color IS [])
+-- DFS filter : (color IS [])
 -- CLI        : doka-cli item search -f "(color IS [])"
 -- predicate  : value_multi = ARRAY[]::text[]
 -- Careful: `value IS NOT NULL` still holds for an empty array, so i3 is kept.
@@ -174,7 +174,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- ANY [G%, RED]  (G% -> {GOLD,GREEN})  -> expect: 1, 4, 5, 6 ---'
--- DSL filter : (color ANY [G%, RED])           compiled set {GOLD,GREEN,RED}
+-- DFS filter : (color ANY [G%, RED])           compiled set {GOLD,GREEN,RED}
 -- CLI        : doka-cli item search -f "(color ANY [G%, RED])"
 -- The wildcard is expanded at COMPILE time; the SQL only ever sees literals.
 SELECT i.id
@@ -190,7 +190,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- ALL [G%, RED]  -> expect: 4, 5 ---'
--- DSL filter : (color ALL [G%, RED])
+-- DFS filter : (color ALL [G%, RED])
 -- CLI        : doka-cli item search -f "(color ALL [G%, RED])"
 -- predicate  : value_multi && ARRAY['GOLD','GREEN'] AND value_multi && ARRAY['RED']
 SELECT i.id
@@ -213,14 +213,14 @@ ORDER BY i.id;
 -- ============================================================================
 
 \echo '--- expand G%  -> expect: {GOLD, GREEN} ---'
--- Fires for any DSL element carrying a wildcard, e.g. the `G%` in
+-- Fires for any DFS element carrying a wildcard, e.g. the `G%` in
 --   (color ANY [G%, RED])   /   (color ALL [G%, RED])   /   (color NONE [G%])
 SELECT array_agg(v ORDER BY v) AS expansion
 FROM tag_definition td, unnest(td.predef_values) AS v
 WHERE td."name" = 'color' AND v LIKE 'G%';
 
 \echo '--- expand Z%  -> expect: NULL / empty (no vocabulary value matches) ---'
--- DSL: (color ANY [Z%]) -> the expansion is empty. No clause is dropped: the
+-- DFS: (color ANY [Z%]) -> the expansion is empty. No clause is dropped: the
 -- resolver still emits a concrete predicate over the empty array (see the
 -- boundary-inputs block below), which PostgreSQL evaluates to false.
 SELECT array_agg(v ORDER BY v) AS expansion
@@ -235,7 +235,7 @@ WHERE td."name" = 'color' AND v LIKE 'Z%';
 -- ============================================================================
 
 \echo '--- ANY [%]  (full vocabulary)  -> expect: 1, 2, 4, 5, 6  (all non-empty; i3 {} excluded) ---'
--- DSL filter : (color ANY [%])   compiled set = full vocabulary V
+-- DFS filter : (color ANY [%])   compiled set = full vocabulary V
 -- CLI        : doka-cli item search -f "(color ANY [%])"
 -- predicate  : value_multi && ARRAY[<all V>]  -> matches every non-empty set
 SELECT i.id
@@ -251,7 +251,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- ANY [Z%]  (wildcard matched nothing)  -> expect: (no rows) ---'
--- DSL filter : (color ANY [Z%])   compiled set = {} (from a pattern)
+-- DFS filter : (color ANY [Z%])   compiled set = {} (from a pattern)
 -- predicate  : value_multi && ARRAY[]::text[]  -> always false
 SELECT i.id
 FROM item i
@@ -266,7 +266,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- ANY []  (literal empty list = empty-set selector)  -> expect: 3 ---'
--- DSL filter : (color ANY [])   special case: names the empty set (= IS [])
+-- DFS filter : (color ANY [])   special case: names the empty set (= IS [])
 -- CLI        : doka-cli item search -f "(color ANY [])"
 -- predicate  : value_multi = ARRAY[]::text[]  -> only the empty-set item
 SELECT i.id
@@ -282,7 +282,7 @@ WHERE ot_color_0.value IS NOT NULL
 ORDER BY i.id;
 
 \echo '--- NONE []  (complement of ANY [])  -> expect: 1, 2, 4, 5, 6  (all non-empty) ---'
--- DSL filter : (color NONE [])   predicate: value_multi <> ARRAY[]::text[]
+-- DFS filter : (color NONE [])   predicate: value_multi <> ARRAY[]::text[]
 SELECT i.id
 FROM item i
 LEFT OUTER JOIN (

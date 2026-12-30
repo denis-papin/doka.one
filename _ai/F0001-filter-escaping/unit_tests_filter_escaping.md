@@ -13,7 +13,7 @@ language: rust
 # Coverage goal
 Validate the `#`-prefix escape support in string literals of the Doka Filter
 Syntax (DFS), as specified in [F0001.md](F0001.md) and §6 of
-[`_ai/specs/filter-syntax.md`](../specs/filter-syntax.md). The tests check:
+[`_ai/specs/doka-filter-syntax-DFS 2.0 (draft).md`](<../specs/doka-filter-syntax-DFS 2.0 (draft).md>). The tests check:
 
 - conversion of the sequences `##`, `#%`, `#"` into their literal characters
   in the intermediate value produced by the parser;
