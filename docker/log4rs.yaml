@@ -1,0 +1,11 @@
+# Console only: read the logs with "docker logs doka-<service>"
+appenders:
+  console:
+    kind: console
+    encoder:
+      pattern: "{d(%+)(local)} [{t}] {l} [{M}] {m}{n}"
+
+root:
+  level: info
+  appenders:
+    - console
