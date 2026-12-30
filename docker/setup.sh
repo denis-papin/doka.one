@@ -23,12 +23,13 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/doka-one/target}"
 pg() { docker exec -i "$PG_CONTAINER" sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$@"' psql "$@"; }
 
 echo "🚀 1/4 Build the servers"
-(cd "$ROOT" && cargo build --release $(printf -- '-p %s ' $SERVERS doka-cli))
+# Dev profile: it is already optimized (opt-level 2 in Cargo.toml) and compiles faster
+(cd "$ROOT" && cargo build $(printf -- '-p %s ' $SERVERS doka-cli))
 
 echo "🚀 2/4 Build the image doka-one:local"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-for b in $SERVERS doka-cli; do install -m 755 "$CARGO_TARGET_DIR/release/$b" "$STAGE/$b"; done
+for b in $SERVERS doka-cli; do install -m 755 "$CARGO_TARGET_DIR/debug/$b" "$STAGE/$b"; done
 docker build -q -t doka-one:local -f "$HERE/Dockerfile" "$STAGE"
 
 echo "🚀 3/4 Prepare the databases in $PG_CONTAINER"
